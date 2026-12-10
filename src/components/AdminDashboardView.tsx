@@ -658,21 +658,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h2 className="font-display text-sm font-semibold text-slate-900">
-              GitHub to Cloudflare Pages Deployment
+              GitHub to Cloudflare Workers Deployment
             </h2>
             <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4 leading-relaxed">
               <li>Push this repository to your GitHub account.</li>
               <li>
-                In Cloudflare Dashboard, open <strong>Workers &amp; Pages -&gt; Create -&gt; Pages -&gt; Connect to Git</strong>.
+                In Cloudflare Dashboard, connect your GitHub repo using <strong>Workers Builds</strong> with build command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">bun run build</code> and deploy command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">npx wrangler deploy</code>.
               </li>
               <li>
-                Set Build command to <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">npm run build</code> and output directory to <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">dist</code>.
+                Add encrypted Secrets under <strong>Settings -&gt; Variables and Secrets</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">BREVO_FROM_EMAIL</code>, and <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>.
               </li>
               <li>
-                Add encrypted Secrets under <strong>Settings -&gt; Environment variables</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>, and your <code className="font-mono">VITE_FIREBASE_*</code> config values (since <code className="font-mono">firebase-applet-config.json</code> is gitignored).
+                Add your Firebase Web Config variables (<code className="font-mono">VITE_FIREBASE_API_KEY</code>, <code className="font-mono">VITE_FIREBASE_AUTH_DOMAIN</code>, <code className="font-mono">VITE_FIREBASE_PROJECT_ID</code>, <code className="font-mono">VITE_FIREBASE_APP_ID</code>, <code className="font-mono">VITE_FIREBASE_FIRESTORE_DATABASE_ID</code>) in Cloudflare <strong>Variables and Secrets</strong> (since <code className="font-mono">firebase-applet-config.json</code> is gitignored).
               </li>
               <li>
-                Add your Cloudflare Pages custom domain to Firebase Auth <strong>Authorized domains</strong> so Google Sign-In works in production.
+                Add your Cloudflare <code className="font-mono">*.workers.dev</code> and <code className="font-mono">{domainName}</code> hostnames to Firebase Console -&gt; Authentication -&gt; <strong>Authorized domains</strong> so Google Sign-In works in production.
               </li>
             </ol>
           </div>

@@ -42,6 +42,35 @@ async function createServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '512kb' }));
 
+  // 0. Public Firebase web client configuration (for runtime env parity with Cloudflare Worker)
+  app.get('/api/firebase-config', (_req: Request, res: Response) => {
+    const apiKey = (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
+    const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+    const appId = (process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || '').trim();
+    res.json({
+      configured: Boolean(apiKey && projectId && appId),
+      apiKey,
+      authDomain: (
+        process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+        process.env.FIREBASE_AUTH_DOMAIN ||
+        (projectId ? `${projectId}.firebaseapp.com` : '')
+      ).trim(),
+      projectId,
+      storageBucket: (process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || '').trim(),
+      messagingSenderId: (
+        process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+        process.env.FIREBASE_MESSAGING_SENDER_ID ||
+        ''
+      ).trim(),
+      appId,
+      firestoreDatabaseId: (
+        process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+        process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+        ''
+      ).trim(),
+    });
+  });
+
   // 1. Provider & webhook configuration status (never exposes secrets)
   app.get('/api/mail/status', (_req: Request, res: Response) => {
     res.json({

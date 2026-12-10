@@ -34,7 +34,14 @@ import { MailView } from './components/MailView';
 import { PublicBookingView } from './components/PublicBookingView';
 import { PublicShareView } from './components/PublicShareView';
 import { SignInScreen } from './components/SignInScreen';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  auth,
+  db,
+  ensureFirebaseReady,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  OperationType,
+} from './lib/firebase';
 import { randomId } from './lib/validators';
 import {
   createMailMessage,
@@ -74,6 +81,8 @@ function SunmedxWorkspace() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const route = useMemo(() => parseSpecialRoute(pathname), [pathname]);
 
+  const [firebaseReady, setFirebaseReady] = useState<boolean>(isFirebaseConfigured);
+  const [checkingFirebase, setCheckingFirebase] = useState<boolean>(!isFirebaseConfigured);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -138,6 +147,23 @@ function SunmedxWorkspace() {
   }, []);
 
   useEffect(() => {
+    if (firebaseReady) {
+      setCheckingFirebase(false);
+      return;
+    }
+    let active = true;
+    ensureFirebaseReady().then((ok) => {
+      if (!active) return;
+      setFirebaseReady(ok);
+      setCheckingFirebase(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [firebaseReady]);
+
+  useEffect(() => {
+    if (!firebaseReady || !auth) return;
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       if (nextUser) {
@@ -153,9 +179,10 @@ function SunmedxWorkspace() {
       setAuthReady(true);
     });
     return unsub;
-  }, []);
+  }, [firebaseReady]);
 
   const uid = user?.uid || '';
+  const profileReady = Boolean(profile);
   const isAdmin = useMemo(() => {
     if (!user?.email) return false;
     if (user.email === PRIMARY_ADMIN_EMAIL) return true;
@@ -163,7 +190,7 @@ function SunmedxWorkspace() {
   }, [user, admins]);
 
   useEffect(() => {
-    if (!authReady || !uid || !profile) {
+    if (!firebaseReady || !authReady || !uid || !profileReady || !db) {
       setLoadingData(false);
       return;
     }
@@ -246,7 +273,7 @@ function SunmedxWorkspace() {
       unsubBookingProfile();
       unsubAdmins();
     };
-  }, [authReady, uid, user?.email]);
+  }, [firebaseReady, authReady, uid, profileReady, user?.email]);
 
   const handleSyncInboundFromAdmin = async () => {
     if (!profile) return;
@@ -300,6 +327,58 @@ function SunmedxWorkspace() {
     });
     notify('success', `Ingested ${queue.length} inbound message(s) into Inbox.`);
   };
+
+  if (checkingFirebase) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+        Loading Sunmedx Email...
+      </div>
+    );
+  }
+
+  if (!firebaseReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-xl w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-teal-700">Cloudflare Deployment Configuration</p>
+            <h1 className="font-display text-xl font-bold text-slate-900">
+              Connect Firebase Web Config to Open Sunmedx Email
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Because <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">firebase-applet-config.json</code> is excluded from Git, your deployed Cloudflare Worker needs your Firebase Web App credentials via environment variables.
+            </p>
+          </div>
+
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs text-slate-700">
+            <div className="font-semibold text-slate-900">
+              In Cloudflare Workers &amp; Pages -&gt; sunmedx-email -&gt; Settings -&gt; Variables and Secrets (or Build Variables), add:
+            </div>
+            <ul className="font-mono text-[11px] space-y-1 text-slate-700">
+              <li>VITE_FIREBASE_API_KEY</li>
+              <li>VITE_FIREBASE_AUTH_DOMAIN</li>
+              <li>VITE_FIREBASE_PROJECT_ID</li>
+              <li>VITE_FIREBASE_APP_ID</li>
+              <li>VITE_FIREBASE_FIRESTORE_DATABASE_ID</li>
+            </ul>
+            <p className="text-slate-500 pt-1 leading-relaxed">
+              Also add <code className="font-mono text-slate-700">{window.location.hostname}</code> to Firebase Console -&gt; Authentication -&gt; Settings -&gt; Authorized domains so Google Sign-In succeeds.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors cursor-pointer"
+            >
+              Retry Connection
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (route.type === 'book') {
     return (

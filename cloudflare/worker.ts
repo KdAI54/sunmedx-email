@@ -10,6 +10,20 @@ interface Env {
   BREVO_FROM_EMAIL?: string;
   INBOUND_WEBHOOK_SECRET?: string;
   APP_URL?: string;
+  VITE_FIREBASE_API_KEY?: string;
+  VITE_FIREBASE_AUTH_DOMAIN?: string;
+  VITE_FIREBASE_PROJECT_ID?: string;
+  VITE_FIREBASE_STORAGE_BUCKET?: string;
+  VITE_FIREBASE_MESSAGING_SENDER_ID?: string;
+  VITE_FIREBASE_APP_ID?: string;
+  VITE_FIREBASE_FIRESTORE_DATABASE_ID?: string;
+  FIREBASE_API_KEY?: string;
+  FIREBASE_AUTH_DOMAIN?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_STORAGE_BUCKET?: string;
+  FIREBASE_MESSAGING_SENDER_ID?: string;
+  FIREBASE_APP_ID?: string;
+  FIREBASE_FIRESTORE_DATABASE_ID?: string;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -181,6 +195,43 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === '/api/firebase-config' && request.method === 'GET') {
+      const apiKey = (env.VITE_FIREBASE_API_KEY || env.FIREBASE_API_KEY || '').trim();
+      const projectId = (env.VITE_FIREBASE_PROJECT_ID || env.FIREBASE_PROJECT_ID || '').trim();
+      const appId = (env.VITE_FIREBASE_APP_ID || env.FIREBASE_APP_ID || '').trim();
+      const authDomain = (
+        env.VITE_FIREBASE_AUTH_DOMAIN ||
+        env.FIREBASE_AUTH_DOMAIN ||
+        (projectId ? `${projectId}.firebaseapp.com` : '')
+      ).trim();
+      const storageBucket = (
+        env.VITE_FIREBASE_STORAGE_BUCKET ||
+        env.FIREBASE_STORAGE_BUCKET ||
+        ''
+      ).trim();
+      const messagingSenderId = (
+        env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+        env.FIREBASE_MESSAGING_SENDER_ID ||
+        ''
+      ).trim();
+      const firestoreDatabaseId = (
+        env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+        env.FIREBASE_FIRESTORE_DATABASE_ID ||
+        ''
+      ).trim();
+
+      return Response.json({
+        configured: Boolean(apiKey && projectId && appId),
+        apiKey,
+        authDomain,
+        projectId,
+        storageBucket,
+        messagingSenderId,
+        appId,
+        firestoreDatabaseId,
+      });
+    }
 
     if (url.pathname === '/api/mail/status' && request.method === 'GET') {
       return Response.json({
