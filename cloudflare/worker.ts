@@ -1,0 +1,219 @@
+interface AssetFetcher {
+  fetch(input: Request | string): Promise<Response>;
+}
+
+interface Env {
+  ASSETS: AssetFetcher;
+  RESEND_API_KEY?: string;
+  RESEND_FROM_EMAIL?: string;
+  BREVO_API_KEY?: string;
+  BREVO_FROM_EMAIL?: string;
+  INBOUND_WEBHOOK_SECRET?: string;
+  APP_URL?: string;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function sanitizeStr(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+async function handleMailSend(request: Request, env: Env): Promise<Response> {
+  try {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const requestedProvider = sanitizeStr(body.provider || 'auto', 16);
+    const fromName = sanitizeStr(body.fromName || 'Sunmedx Mail', 100);
+    const fromEmail = sanitizeStr(body.fromEmail, 254);
+    const to = sanitizeStr(body.to, 254);
+    const subject = sanitizeStr(body.subject, 240);
+    const text = sanitizeStr(body.text, 50000);
+
+    if (!['auto', 'resend', 'brevo'].includes(requestedProvider)) {
+      return Response.json({ ok: false, error: 'Unsupported mail provider selection.' }, { status: 400 });
+    }
+    if (!EMAIL_RE.test(to) || !EMAIL_RE.test(fromEmail)) {
+      return Response.json(
+        { ok: false, error: 'Valid sender and recipient email addresses are required.' },
+        { status: 400 }
+      );
+    }
+    if (!subject) {
+      return Response.json({ ok: false, error: 'Subject is required.' }, { status: 400 });
+    }
+
+    const resendKey = env.RESEND_API_KEY?.trim() || '';
+    const brevoKey = env.BREVO_API_KEY?.trim() || '';
+
+    let chosen: 'resend' | 'brevo' | 'local_sandbox' = 'local_sandbox';
+    if (requestedProvider === 'resend' && resendKey) chosen = 'resend';
+    else if (requestedProvider === 'brevo' && brevoKey) chosen = 'brevo';
+    else if (requestedProvider === 'auto') {
+      if (resendKey) chosen = 'resend';
+      else if (brevoKey) chosen = 'brevo';
+    }
+
+    if (chosen === 'resend') {
+      const effectiveFromEmail = env.RESEND_FROM_EMAIL?.trim() || fromEmail;
+      const upstream = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: `${fromName} <${effectiveFromEmail}>`,
+          to: [to],
+          subject,
+          text,
+        }),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!upstream.ok) {
+        return Response.json(
+          {
+            ok: false,
+            providerUsed: 'resend',
+            error: typeof payload.message === 'string' ? payload.message : 'Resend rejected request.',
+          },
+          { status: 502 }
+        );
+      }
+      return Response.json({
+        ok: true,
+        mode: 'live',
+        providerUsed: 'resend',
+        externalId: typeof payload.id === 'string' ? payload.id : undefined,
+        detail: `Dispatched live via Resend to ${to}.`,
+      });
+    }
+
+    if (chosen === 'brevo') {
+      const effectiveFromEmail = env.BREVO_FROM_EMAIL?.trim() || fromEmail;
+      const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+      const brevoAttachments = rawAttachments
+        .filter((item): item is { filename: string; contentText: string } =>
+          Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
+        )
+        .map((item) => {
+          const bytes = new TextEncoder().encode(sanitizeStr(item.contentText, 100000));
+          let bin = '';
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return {
+            name: sanitizeStr(item.filename, 160),
+            content: btoa(bin),
+          };
+        });
+
+      const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: fromName, email: effectiveFromEmail },
+          to: [{ email: to }],
+          subject,
+          textContent: text || ' ',
+          ...(brevoAttachments.length > 0 ? { attachment: brevoAttachments } : {}),
+        }),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!upstream.ok) {
+        return Response.json(
+          {
+            ok: false,
+            providerUsed: 'brevo',
+            error: typeof payload.message === 'string' ? payload.message : 'Brevo rejected request.',
+          },
+          { status: 502 }
+        );
+      }
+      return Response.json({
+        ok: true,
+        mode: 'live',
+        providerUsed: 'brevo',
+        externalId: typeof payload.messageId === 'string' ? payload.messageId : undefined,
+        detail: `Dispatched live via Brevo to ${to}.`,
+      });
+    }
+
+    return Response.json({
+      ok: true,
+      mode: 'sandbox',
+      providerUsed: 'local_sandbox',
+      detail: 'No Resend or Brevo API key configured in Cloudflare Secrets; saved in Sent folder.',
+    });
+  } catch (err) {
+    return Response.json(
+      { ok: false, error: err instanceof Error ? err.message : 'Outbound mail error.' },
+      { status: 500 }
+    );
+  }
+}
+
+async function handleInboundWebhook(request: Request, env: Env): Promise<Response> {
+  const expected = env.INBOUND_WEBHOOK_SECRET?.trim() || '';
+  const provided = request.headers.get('x-webhook-secret')?.trim() || '';
+
+  if (expected && expected !== provided) {
+    return Response.json({ ok: false, error: 'Invalid webhook secret.' }, { status: 401 });
+  }
+
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const fromEmail = typeof body.fromEmail === 'string' ? body.fromEmail.trim() : '';
+  const toEmail = typeof body.toEmail === 'string' ? body.toEmail.trim() : '';
+
+  if (!EMAIL_RE.test(fromEmail) || !EMAIL_RE.test(toEmail)) {
+    return Response.json({ ok: false, error: 'Valid fromEmail and toEmail are required.' }, { status: 400 });
+  }
+
+  return Response.json({
+    ok: true,
+    acceptedAt: new Date().toISOString(),
+    fromEmail,
+    toEmail,
+  });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/api/mail/status' && request.method === 'GET') {
+      return Response.json({
+        resendConfigured: Boolean(env.RESEND_API_KEY?.trim()),
+        brevoConfigured: Boolean(env.BREVO_API_KEY?.trim()),
+        inboundWebhookConfigured: Boolean(env.INBOUND_WEBHOOK_SECRET?.trim()),
+        appUrl: env.APP_URL || '',
+      });
+    }
+
+    if (url.pathname === '/api/mail/send' && request.method === 'POST') {
+      return handleMailSend(request, env);
+    }
+
+    if (url.pathname === '/api/webhooks/inbound-email' && request.method === 'POST') {
+      return handleInboundWebhook(request, env);
+    }
+
+    if (url.pathname === '/api/webhooks/test-inbound' && request.method === 'POST') {
+      return Response.json(
+        { ok: false, error: 'Inbound test queue runs in local Express dev mode; use Cloudflare Email Worker in production.' },
+        { status: 501 }
+      );
+    }
+
+    if (url.pathname === '/api/webhooks/inbound-events' && request.method === 'GET') {
+      return Response.json({ events: [] });
+    }
+
+    if (url.pathname === '/api/webhooks/inbound-events/ack' && request.method === 'POST') {
+      return Response.json({ ok: true, remaining: 0 });
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+};
