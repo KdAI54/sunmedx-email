@@ -669,7 +669,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 Set Build command to <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">npm run build</code> and output directory to <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">dist</code>.
               </li>
               <li>
-                Add encrypted Secrets under <strong>Settings -&gt; Environment variables</strong>: <code className="font-mono">RESEND_API_KEY</code> or <code className="font-mono">BREVO_API_KEY</code>, plus <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>.
+                Add encrypted Secrets under <strong>Settings -&gt; Environment variables</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>, and your <code className="font-mono">VITE_FIREBASE_*</code> config values (since <code className="font-mono">firebase-applet-config.json</code> is gitignored).
               </li>
               <li>
                 Add your Cloudflare Pages custom domain to Firebase Auth <strong>Authorized domains</strong> so Google Sign-In works in production.
