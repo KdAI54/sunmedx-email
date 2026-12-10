@@ -8,9 +8,12 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
  # ...
+# ...
 [vars]
+BREVO_FROM_EMAIL = "krishnadigitalai@gmail.com"
 VITE_FIREBASE_APP_ID = "1:863819771392:web:a73cb56832f4ffb2c0b2e5"
 VITE_FIREBASE_AUTH_DOMAIN = "gen-lang-client-0652346751.firebaseapp.com"
 VITE_FIREBASE_FIRESTORE_DATABASE_ID = "gen-lang-client-0652346751.firebasestorage.app"
 VITE_FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
 # ...
+
