@@ -1,0 +1,517 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared security primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 64 && slug.matches('^[a-z0-9-]+$');
+    }
+
+    function isValidShareSlug(slug) {
+      return slug is string && slug.size() >= 4 && slug.size() <= 64 && slug.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'gml87518@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'activeDomain', 'senderLocalPart', 'timezone', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'activeDomain', 'senderLocalPart', 'timezone', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == request.auth.uid &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.activeDomain is string && data.activeDomain.size() >= 3 && data.activeDomain.size() <= 120 &&
+      data.activeDomain.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.senderLocalPart is string && data.senderLocalPart.size() >= 1 && data.senderLocalPart.size() <= 64 &&
+      data.senderLocalPart.matches('^[a-zA-Z0-9._-]+$') &&
+      data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'grantedBy', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'role', 'grantedBy', 'createdAt']) &&
+      isValidId(data.uid) &&
+      data.uid == adminUid &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.role is string && data.role.size() <= 24 && data.role in ['super_admin', 'admin'] &&
+      data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 254 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidDomainConfig(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'domainName', 'senderName', 'senderPrefix', 'preferredProvider',
+        'cfRoutingEnabled', 'providerVerified', 'verificationStatus', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'domainName', 'senderName', 'senderPrefix', 'preferredProvider',
+        'cfRoutingEnabled', 'providerVerified', 'verificationStatus', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.domainName is string && data.domainName.size() >= 3 && data.domainName.size() <= 120 &&
+      data.domainName.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+      data.senderPrefix is string && data.senderPrefix.size() >= 1 && data.senderPrefix.size() <= 64 &&
+      data.senderPrefix.matches('^[a-zA-Z0-9._-]+$') &&
+      data.preferredProvider is string && data.preferredProvider.size() <= 16 &&
+      data.preferredProvider in ['auto', 'resend', 'brevo'] &&
+      data.cfRoutingEnabled is bool &&
+      data.providerVerified is bool &&
+      data.verificationStatus is string && data.verificationStatus.size() <= 20 &&
+      data.verificationStatus in ['pending', 'verified', 'sandbox'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMailMessage(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'folder', 'threadId', 'fromEmail', 'fromName', 'toEmail',
+        'subject', 'snippet', 'bodyText', 'isRead', 'isStarred', 'deliveryStatus',
+        'attachmentNames', 'attachmentDriveIds', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'folder', 'threadId', 'fromEmail', 'fromName', 'toEmail',
+        'subject', 'snippet', 'bodyText', 'isRead', 'isStarred', 'deliveryStatus',
+        'attachmentNames', 'attachmentDriveIds', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.folder is string && data.folder.size() <= 20 &&
+      data.folder in ['inbox', 'sent', 'drafts', 'archive', 'trash'] &&
+      isValidId(data.threadId) &&
+      data.fromEmail is string && data.fromEmail.size() >= 3 && data.fromEmail.size() <= 254 &&
+      data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 100 &&
+      data.toEmail is string && data.toEmail.size() >= 3 && data.toEmail.size() <= 254 &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+      data.snippet is string && data.snippet.size() <= 300 &&
+      data.bodyText is string && data.bodyText.size() <= 50000 &&
+      data.isRead is bool &&
+      data.isStarred is bool &&
+      data.deliveryStatus is string && data.deliveryStatus.size() <= 24 &&
+      data.deliveryStatus in ['received', 'sent_resend', 'sent_brevo', 'sent_local', 'draft', 'failed'] &&
+      data.attachmentNames is list && data.attachmentNames.size() <= 5 &&
+      (data.attachmentNames.size() == 0 || (data.attachmentNames[0] is string && data.attachmentNames[0].size() <= 160)) &&
+      data.attachmentDriveIds is list && data.attachmentDriveIds.size() <= 5 &&
+      (data.attachmentDriveIds.size() == 0 || isValidId(data.attachmentDriveIds[0])) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryLog(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'provider', 'direction', 'recipient', 'subject', 'status', 'detail', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'provider', 'direction', 'recipient', 'subject', 'status', 'detail', 'createdAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.provider is string && data.provider.size() <= 24 &&
+      data.provider in ['resend', 'brevo', 'cloudflare_inbound', 'local_sandbox'] &&
+      data.direction is string && data.direction.size() <= 16 &&
+      data.direction in ['outbound', 'inbound'] &&
+      data.recipient is string && data.recipient.size() >= 3 && data.recipient.size() <= 254 &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+      data.status is string && data.status.size() <= 16 &&
+      data.status in ['delivered', 'sandbox', 'failed'] &&
+      data.detail is string && data.detail.size() <= 400 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidCalendarEvent(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'title', 'description', 'dateStr', 'startMinutes', 'durationMinutes',
+        'timezone', 'attendeeEmail', 'attendeeName', 'source', 'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'title', 'description', 'dateStr', 'startMinutes', 'durationMinutes',
+        'timezone', 'attendeeEmail', 'attendeeName', 'source', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+      data.description is string && data.description.size() <= 1000 &&
+      data.dateStr is string && data.dateStr.size() == 10 && data.dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.startMinutes is int && data.startMinutes >= 0 && data.startMinutes <= 1439 &&
+      data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 480 &&
+      data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+      data.attendeeEmail is string && data.attendeeEmail.size() <= 254 &&
+      data.attendeeName is string && data.attendeeName.size() <= 100 &&
+      data.source is string && data.source.size() <= 16 && data.source in ['manual', 'booking'] &&
+      data.status is string && data.status.size() <= 16 && data.status in ['confirmed', 'cancelled'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBookingProfile(data, slug) {
+      return data.keys().hasAll([
+        'ownerUid', 'slug', 'displayName', 'title', 'description', 'durationMinutes',
+        'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'slug', 'displayName', 'title', 'description', 'durationMinutes',
+        'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      isValidSlug(data.slug) &&
+      data.slug == slug &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.description is string && data.description.size() <= 400 &&
+      data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 120 &&
+      data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+      data.startHour is int && data.startHour >= 0 && data.startHour <= 22 &&
+      data.endHour is int && data.endHour > data.startHour && data.endHour <= 23 &&
+      data.workingDays is list && data.workingDays.size() >= 1 && data.workingDays.size() <= 7 &&
+      data.workingDays[0] is int && data.workingDays[0] >= 0 && data.workingDays[0] <= 6 &&
+      data.isActive is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBookingRequest(data, slug) {
+      return data.keys().hasAll([
+        'ownerUid', 'slug', 'guestName', 'guestEmail', 'notes', 'dateStr',
+        'startMinutes', 'durationMinutes', 'timezone', 'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'slug', 'guestName', 'guestEmail', 'notes', 'dateStr',
+        'startMinutes', 'durationMinutes', 'timezone', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      isValidSlug(data.slug) &&
+      data.slug == slug &&
+      data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100 &&
+      data.guestEmail is string && data.guestEmail.size() >= 3 && data.guestEmail.size() <= 254 &&
+      data.guestEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.dateStr is string && data.dateStr.size() == 10 && data.dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.startMinutes is int && data.startMinutes >= 0 && data.startMinutes <= 1439 &&
+      data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 120 &&
+      data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+      data.status is string && data.status.size() <= 16 && data.status in ['confirmed', 'cancelled'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBusySlot(data, slug) {
+      return data.keys().hasAll([
+        'ownerUid', 'slug', 'dateStr', 'startMinutes', 'durationMinutes', 'status', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'slug', 'dateStr', 'startMinutes', 'durationMinutes', 'status', 'createdAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      isValidSlug(data.slug) &&
+      data.slug == slug &&
+      data.dateStr is string && data.dateStr.size() == 10 && data.dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.startMinutes is int && data.startMinutes >= 0 && data.startMinutes <= 1439 &&
+      data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 120 &&
+      data.status is string && data.status.size() <= 16 && data.status in ['confirmed', 'cancelled'] &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidDriveFile(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'name', 'folder', 'mimeType', 'sizeBytes', 'contentText',
+        'isPublic', 'shareSlug', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'name', 'folder', 'mimeType', 'sizeBytes', 'contentText',
+        'isPublic', 'shareSlug', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+      data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 64 &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288 &&
+      data.contentText is string && data.contentText.size() <= 200000 &&
+      data.isPublic is bool &&
+      isValidShareSlug(data.shareSlug) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPublicShare(data, shareSlug) {
+      return data.keys().hasAll([
+        'ownerUid', 'fileId', 'shareSlug', 'name', 'mimeType',
+        'sizeBytes', 'contentText', 'isActive', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'fileId', 'shareSlug', 'name', 'mimeType',
+        'sizeBytes', 'contentText', 'isActive', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == request.auth.uid &&
+      isValidId(data.fileId) &&
+      isValidShareSlug(data.shareSlug) &&
+      data.shareSlug == shareSlug &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288 &&
+      data.contentText is string && data.contentText.size() <= 200000 &&
+      data.isActive is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Connection test doc for SDK startup check
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Admin roster (only readable/writable by admins or owner checking own status)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+      allow create: if isAdmin() && isValidId(adminUid) &&
+        isValidAdminUser(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(adminUid) &&
+        isValidAdminUser(incoming(), adminUid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'grantedBy']);
+      allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    // Owner-isolated user profiles and workspace subcollections
+    match /users/{uid} {
+      allow get: if (isOwner(uid) || isAdmin()) && isValidId(uid);
+      allow list: if isAdmin() && existing().uid is string;
+      allow create: if isOwner(uid) && isValidId(uid) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(uid) && isValidId(uid) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'activeDomain', 'senderLocalPart', 'timezone', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /domains/{domainId} {
+        allow get: if (isOwner(uid) || isAdmin()) && isValidId(domainId);
+        allow list: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid) && isValidId(domainId) &&
+          isValidDomainConfig(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if (isOwner(uid) || isAdmin()) && isValidId(domainId) &&
+          isValidDomainConfig(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'domainName', 'senderName', 'senderPrefix', 'preferredProvider',
+            'cfRoutingEnabled', 'providerVerified', 'verificationStatus', 'updatedAt'
+          ]);
+        allow delete: if (isOwner(uid) || isAdmin()) && isValidId(domainId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isOwner(uid) && isValidId(messageId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(messageId) &&
+          isValidMailMessage(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(messageId) &&
+          isValidMailMessage(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['folder', 'isRead', 'isStarred', 'updatedAt']) ||
+            (existing().folder == 'drafts' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'folder', 'toEmail', 'subject', 'snippet', 'bodyText', 'deliveryStatus',
+              'attachmentNames', 'attachmentDriveIds', 'isRead', 'updatedAt'
+            ]))
+          );
+        allow delete: if isOwner(uid) && isValidId(messageId);
+      }
+
+      match /deliveryLogs/{logId} {
+        allow get: if (isOwner(uid) || isAdmin()) && isValidId(logId);
+        allow list: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid) && isValidId(logId) &&
+          isValidDeliveryLog(incoming(), uid) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if (isOwner(uid) || isAdmin()) && isValidId(logId);
+      }
+
+      match /calendarEvents/{eventId} {
+        allow get: if isOwner(uid) && isValidId(eventId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(eventId) &&
+          isValidCalendarEvent(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(eventId) &&
+          isValidCalendarEvent(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().source == existing().source &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'cancelled' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'dateStr', 'startMinutes', 'durationMinutes',
+            'timezone', 'attendeeEmail', 'attendeeName', 'status', 'updatedAt'
+          ]);
+        allow delete: if isOwner(uid) && isValidId(eventId);
+      }
+
+      match /driveFiles/{fileId} {
+        allow get: if isOwner(uid) && isValidId(fileId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(fileId) &&
+          isValidDriveFile(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(fileId) &&
+          isValidDriveFile(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().shareSlug == existing().shareSlug &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'folder', 'isPublic', 'updatedAt'
+          ]);
+        allow delete: if isOwner(uid) && isValidId(fileId);
+      }
+    }
+
+    // Public Booking Profiles (PII-free)
+    match /bookingProfiles/{slug} {
+      allow get: if isValidSlug(slug) && (existing().isActive == true || isOwner(existing().ownerUid));
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidSlug(slug) &&
+        isValidBookingProfile(incoming(), slug) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(existing().ownerUid) && isValidSlug(slug) &&
+        isValidBookingProfile(incoming(), slug) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().slug == existing().slug &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'title', 'description', 'durationMinutes',
+          'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isOwner(existing().ownerUid) && isValidSlug(slug);
+
+      // Guest Bookings (Contains PII -> strictly owner-readable; atomic creation with busySlots)
+      match /bookings/{bookingId} {
+        allow get: if isValidId(bookingId) && isOwner(existing().ownerUid);
+        allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidSlug(slug) && isValidId(bookingId) &&
+          isValidBookingRequest(incoming(), slug) &&
+          incoming().status == 'confirmed' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/bookingProfiles/$(slug)) &&
+          get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.isActive == true &&
+          get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.ownerUid == incoming().ownerUid &&
+          existsAfter(/databases/$(database)/documents/bookingProfiles/$(slug)/busySlots/$(bookingId));
+        allow update: if isValidId(bookingId) &&
+          isOwner(existing().ownerUid) &&
+          isValidBookingRequest(incoming(), slug) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().slug == existing().slug &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'cancelled' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isValidId(bookingId) && isOwner(existing().ownerUid);
+      }
+
+      // PII-free slot occupancy mirror
+      match /busySlots/{slotId} {
+        allow get: if isValidSlug(slug) && isValidId(slotId) && (
+          isOwner(existing().ownerUid) ||
+          (exists(/databases/$(database)/documents/bookingProfiles/$(slug)) &&
+           get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.isActive == true)
+        );
+        allow list: if isValidSlug(slug) && (
+          (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+          (exists(/databases/$(database)/documents/bookingProfiles/$(slug)) &&
+           get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.isActive == true)
+        );
+        allow create: if isValidSlug(slug) && isValidId(slotId) &&
+          isValidBusySlot(incoming(), slug) &&
+          incoming().status == 'confirmed' &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/bookingProfiles/$(slug)) &&
+          get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.isActive == true &&
+          get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.ownerUid == incoming().ownerUid &&
+          existsAfter(/databases/$(database)/documents/bookingProfiles/$(slug)/bookings/$(slotId));
+        allow update: if isValidId(slotId) &&
+          isOwner(existing().ownerUid) &&
+          isValidBusySlot(incoming(), slug) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().slug == existing().slug &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status != 'cancelled' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        allow delete: if isValidId(slotId) && isOwner(existing().ownerUid);
+      }
+    }
+
+    // Explicitly shared Drive files (public read only by exact active slug; list only by owner)
+    match /publicShares/{shareSlug} {
+      allow get: if isValidShareSlug(shareSlug) &&
+        (existing().isActive == true || isOwner(existing().ownerUid));
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidPublicShare(incoming(), shareSlug) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)/driveFiles/$(incoming().fileId));
+      allow update: if isOwner(existing().ownerUid) &&
+        isValidPublicShare(incoming(), shareSlug) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().fileId == existing().fileId &&
+        incoming().shareSlug == existing().shareSlug &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'name', 'updatedAt']);
+      allow delete: if isOwner(existing().ownerUid);
+    }
+  }
+}

@@ -1,0 +1,124 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Download, FileText } from 'lucide-react';
+import { fetchPublicShare } from '../lib/workspaceService';
+import { formatBytes } from '../lib/validators';
+import type { PublicShare } from '../types/workspace';
+
+interface PublicShareViewProps {
+  shareSlug: string;
+  onBackToWorkspace?: () => void;
+}
+
+export const PublicShareView: React.FC<PublicShareViewProps> = ({
+  shareSlug,
+  onBackToWorkspace,
+}) => {
+  const [share, setShare] = useState<PublicShare | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    fetchPublicShare(shareSlug)
+      .then((res) => {
+        if (active) setShare(res);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [shareSlug]);
+
+  const handleDownload = () => {
+    if (!share) return;
+    if (share.contentText.startsWith('data:')) {
+      const a = document.createElement('a');
+      a.href = share.contentText;
+      a.download = share.name;
+      a.click();
+      return;
+    }
+    const blob = new Blob([share.contentText], { type: share.mimeType || 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = share.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      <header className="bg-white border-b border-slate-200 px-6 h-14 flex items-center justify-between">
+        <span className="font-display font-bold text-base text-slate-900">Sunmedx Drive</span>
+        {onBackToWorkspace && (
+          <button
+            type="button"
+            onClick={onBackToWorkspace}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Workspace</span>
+          </button>
+        )}
+      </header>
+
+      <main className="flex-1 flex items-center justify-center p-6">
+        {loading ? (
+          <div className="max-w-2xl w-full bg-white border border-slate-200 rounded-xl p-8 h-64 animate-pulse" />
+        ) : !share ? (
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+            <h1 className="font-display text-lg font-semibold text-slate-900">Share Link Unavailable</h1>
+            <p className="text-sm text-slate-500">
+              This file link has been revoked or does not exist.
+            </p>
+          </div>
+        ) : (
+          <div className="max-w-2xl w-full bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+              <div className="flex items-center gap-3 min-w-0">
+                <FileText className="w-5 h-5 text-teal-600 shrink-0" />
+                <div className="min-w-0">
+                  <h1 className="font-display text-base font-semibold text-slate-900 truncate">
+                    {share.name}
+                  </h1>
+                  <p className="text-xs text-slate-500 font-mono tabular-nums">
+                    {share.mimeType} · {formatBytes(share.sizeBytes)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download File</span>
+              </button>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg p-4 bg-slate-50">
+              {share.contentText.startsWith('data:image/') ? (
+                <img
+                  src={share.contentText}
+                  alt={share.name}
+                  className="max-h-96 mx-auto rounded object-contain"
+                />
+              ) : share.contentText.startsWith('data:') ? (
+                <p className="text-xs text-slate-600 text-center py-8">
+                  Use the Download File button above to save this attachment.
+                </p>
+              ) : (
+                <pre className="text-xs font-mono text-slate-700 whitespace-pre-wrap break-words max-h-96 overflow-y-auto">
+                  {share.contentText}
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};

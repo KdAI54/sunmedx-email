@@ -1,0 +1,666 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Sunmedx Email workspace owner profile and default sender settings.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Authenticated account email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the workspace and sender header.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "activeDomain": {
+          "type": "string",
+          "description": "Primary custom domain configured for sending and receiving mail.",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+        },
+        "senderLocalPart": {
+          "type": "string",
+          "description": "Local part of the custom-domain sender address.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone identifier for calendar and booking slots.",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "activeDomain", "senderLocalPart", "timezone", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Workspace administrator access control record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin"],
+          "maxLength": 24
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "grantedBy", "createdAt"]
+    },
+    "DomainConfig": {
+      "title": "DomainConfig",
+      "description": "Custom domain DNS, Cloudflare Email Routing, and Resend/Brevo provider settings.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "senderPrefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "preferredProvider": {
+          "type": "string",
+          "enum": ["auto", "resend", "brevo"],
+          "maxLength": 16
+        },
+        "cfRoutingEnabled": {
+          "type": "boolean"
+        },
+        "providerVerified": {
+          "type": "boolean"
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["pending", "verified", "sandbox"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "domainName", "senderName", "senderPrefix", "preferredProvider", "cfRoutingEnabled", "providerVerified", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "MailMessage": {
+      "title": "MailMessage",
+      "description": "Email message stored in a user's Sunmedx mailbox folder.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folder": {
+          "type": "string",
+          "enum": ["inbox", "sent", "drafts", "archive", "trash"],
+          "maxLength": 20
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "toEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "bodyText": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "isStarred": {
+          "type": "boolean"
+        },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["received", "sent_resend", "sent_brevo", "sent_local", "draft", "failed"],
+          "maxLength": 24
+        },
+        "attachmentNames": {
+          "type": "array",
+          "description": "Bounded up to 5 Drive attachment file names."
+        },
+        "attachmentDriveIds": {
+          "type": "array",
+          "description": "Bounded up to 5 Drive attachment IDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "folder", "threadId", "fromEmail", "fromName", "toEmail", "subject", "snippet", "bodyText", "isRead", "isStarred", "deliveryStatus", "attachmentNames", "attachmentDriveIds", "createdAt", "updatedAt"]
+    },
+    "DeliveryLog": {
+      "title": "DeliveryLog",
+      "description": "Audit log of outbound Resend/Brevo dispatches and inbound Cloudflare webhook deliveries.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["resend", "brevo", "cloudflare_inbound", "local_sandbox"],
+          "maxLength": 24
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["outbound", "inbound"],
+          "maxLength": 16
+        },
+        "recipient": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["delivered", "sandbox", "failed"],
+          "maxLength": 16
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "provider", "direction", "recipient", "subject", "status", "detail", "createdAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Personal or booked appointment in the Sunmedx calendar.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startMinutes": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "attendeeEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "attendeeName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "booking"],
+          "maxLength": 16
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "cancelled"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "title", "description", "dateStr", "startMinutes", "durationMinutes", "timezone", "attendeeEmail", "attendeeName", "source", "status", "createdAt", "updatedAt"]
+    },
+    "BookingProfile": {
+      "title": "BookingProfile",
+      "description": "Publicly readable scheduling availability settings (PII-free).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "startHour": {
+          "type": "number"
+        },
+        "endHour": {
+          "type": "number"
+        },
+        "workingDays": {
+          "type": "array",
+          "description": "Up to 7 weekday indices (0-6)."
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "slug", "displayName", "title", "description", "durationMinutes", "timezone", "startHour", "endHour", "workingDays", "isActive", "createdAt", "updatedAt"]
+    },
+    "BookingRequest": {
+      "title": "BookingRequest",
+      "description": "Guest appointment booking record containing guest PII, strictly owner-readable.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "guestEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startMinutes": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "cancelled"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "slug", "guestName", "guestEmail", "notes", "dateStr", "startMinutes", "durationMinutes", "timezone", "status", "createdAt", "updatedAt"]
+    },
+    "BusySlot": {
+      "title": "BusySlot",
+      "description": "PII-free booked slot marker paired atomically with a BookingRequest so guests only see unavailable times.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startMinutes": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "cancelled"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "slug", "dateStr", "startMinutes", "durationMinutes", "status", "createdAt"]
+    },
+    "DriveFile": {
+      "title": "DriveFile",
+      "description": "Lightweight Cloud Drive file metadata and inline content preview.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "contentText": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "shareSlug": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "name", "folder", "mimeType", "sizeBytes", "contentText", "isPublic", "shareSlug", "createdAt", "updatedAt"]
+    },
+    "PublicShare": {
+      "title": "PublicShare",
+      "description": "Publicly accessible file share mirror when a Drive file is explicitly shared.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shareSlug": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "contentText": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "fileId", "shareSlug", "name", "mimeType", "sizeBytes", "contentText", "isActive", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private workspace profile and active custom-domain settings."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin access control roster."
+    },
+    "/users/{uid}/domains/{domainId}": {
+      "schema": { "$ref": "#/entities/DomainConfig" },
+      "description": "Owner-scoped custom domain DNS and Cloudflare/Resend/Brevo integration records."
+    },
+    "/users/{uid}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MailMessage" },
+      "description": "Owner-scoped mailbox messages across Inbox, Sent, Drafts, Archive, and Trash."
+    },
+    "/users/{uid}/deliveryLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DeliveryLog" },
+      "description": "Owner-scoped delivery logs for Resend, Brevo, and Cloudflare inbound webhooks."
+    },
+    "/users/{uid}/calendarEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Owner-scoped calendar events and synced booking appointments."
+    },
+    "/bookingProfiles/{slug}": {
+      "schema": { "$ref": "#/entities/BookingProfile" },
+      "description": "Public scheduling link configuration (PII-free)."
+    },
+    "/bookingProfiles/{slug}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/BookingRequest" },
+      "description": "Guest bookings containing guest PII; writable by public guests for active profiles, readable only by owner."
+    },
+    "/bookingProfiles/{slug}/busySlots/{slotId}": {
+      "schema": { "$ref": "#/entities/BusySlot" },
+      "description": "PII-free slot occupancy mirror created atomically with each booking."
+    },
+    "/users/{uid}/driveFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/DriveFile" },
+      "description": "Owner-scoped Cloud Drive files."
+    },
+    "/publicShares/{shareSlug}": {
+      "schema": { "$ref": "#/entities/PublicShare" },
+      "description": "Explicitly shared Drive files accessible by unique share slug."
+    }
+  }
+}

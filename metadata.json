@@ -1,0 +1,6 @@
+{
+  "name": "Sunmedx Email",
+  "description": "Custom-domain email, calendar, public booking links, cloud drive storage, and admin control powered by Firebase, Resend/Brevo, and Cloudflare.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
