@@ -8,11 +8,12 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
-import { CheckCircle2, Mail, X } from 'lucide-react';
+import { CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import { submitWorkspaceEnquiry } from '../lib/workspaceService';
+import { PRIMARY_ADMIN_EMAIL, PRIMARY_OWNER_NAME, submitWorkspaceEnquiry } from '../lib/workspaceService';
 import { SunmedxLogo } from './SunmedxLogo';
 
 interface SignInScreenProps {
@@ -75,6 +76,12 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
       canUseRedirect: false,
     };
   }
+  if (code === 'auth/requires-recent-login') {
+    return {
+      message: 'Please sign out and sign back in before changing your password.',
+      canUseRedirect: false,
+    };
+  }
   return { message: rawMessage, canUseRedirect: true };
 }
 
@@ -91,13 +98,57 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authName, setAuthName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
 
   const [signingIn, setSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [showRedirectFallback, setShowRedirectFallback] = useState(false);
   const [resendingVerify, setResendingVerify] = useState(false);
+  const [showPendingPasswordBox, setShowPendingPasswordBox] = useState(false);
+  const [pendingNewPassword, setPendingNewPassword] = useState('');
+  const [updatingPendingPw, setUpdatingPendingPw] = useState(false);
   const [enquiryOpen, setEnquiryOpen] = useState(false);
+
+  const generateStrongPassword = () => {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%^&*-_';
+    const all = upper + lower + digits + symbols;
+    const buf = new Uint32Array(16);
+    window.crypto.getRandomValues(buf);
+    const chars = [
+      upper[buf[0] % upper.length],
+      lower[buf[1] % lower.length],
+      digits[buf[2] % digits.length],
+      symbols[buf[3] % symbols.length],
+    ];
+    for (let i = 4; i < 16; i++) {
+      chars.push(all[buf[i] % all.length]);
+    }
+    const shuffleBuf = new Uint32Array(chars.length);
+    window.crypto.getRandomValues(shuffleBuf);
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = shuffleBuf[i] % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    setAuthPassword(chars.join(''));
+    setShowPassword(true);
+    setCopiedPassword(false);
+  };
+
+  const handleCopyPassword = async () => {
+    if (!authPassword) return;
+    try {
+      await navigator.clipboard.writeText(authPassword);
+      setCopiedPassword(true);
+      setTimeout(() => setCopiedPassword(false), 2000);
+    } catch {
+      // Clipboard fallback omitted
+    }
+  };
 
   // Separate Enquiry Modal State
   const [fullName, setFullName] = useState('');
@@ -211,6 +262,37 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       setErrorMsg(formatAuthError(err).message);
     } finally {
       setResendingVerify(false);
+    }
+  };
+
+  const handlePendingResetEmail = async () => {
+    if (!auth || !pendingUserEmail) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await sendPasswordResetEmail(auth, pendingUserEmail);
+      setInfoMsg(`Password reset email sent to ${pendingUserEmail}.`);
+    } catch (err) {
+      setErrorMsg(formatAuthError(err).message);
+    }
+  };
+
+  const handleUpdatePendingPassword = async () => {
+    if (!auth?.currentUser || pendingNewPassword.length < 6) {
+      setErrorMsg('Enter a new password (at least 6 characters).');
+      return;
+    }
+    setUpdatingPendingPw(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await updatePassword(auth.currentUser, pendingNewPassword);
+      setInfoMsg(`Password updated for ${pendingUserEmail || 'your account'}.`);
+      setShowPendingPasswordBox(false);
+    } catch (err) {
+      setErrorMsg(formatAuthError(err).message);
+    } finally {
+      setUpdatingPendingPw(false);
     }
   };
 
@@ -388,32 +470,98 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                     </button>
                   )}
                   {pendingUserEmail && onRetryProfile && onSignOutPending && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/15">
-                      <span className="text-[11px] text-slate-300">Signed in as {pendingUserEmail}</span>
-                      {needsEmailVerification && onResendVerification && (
+                    <div className="space-y-2 pt-1.5 border-t border-white/15">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-slate-300">Signed in as {pendingUserEmail}</span>
+                        {needsEmailVerification && onResendVerification && (
+                          <button
+                            type="button"
+                            disabled={resendingVerify}
+                            onClick={handleResendVerificationClick}
+                            className="px-2.5 py-1 text-[11px] font-semibold bg-white text-[#211D70] cursor-pointer"
+                          >
+                            {resendingVerify ? 'Sending...' : 'Resend Link'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={resendingVerify}
-                          onClick={handleResendVerificationClick}
-                          className="px-2.5 py-1 text-[11px] font-semibold bg-white text-[#211D70] cursor-pointer"
+                          onClick={() => setShowPendingPasswordBox((v) => !v)}
+                          className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
                         >
-                          {resendingVerify ? 'Sending...' : 'Resend Link'}
+                          {showPendingPasswordBox ? 'Hide Password' : 'Reset Password'}
                         </button>
+                        <button
+                          type="button"
+                          onClick={onRetryProfile}
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onSignOutPending}
+                          className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
+                        >
+                          Sign Out
+                        </button>
+                      </div>
+
+                      {showPendingPasswordBox && (
+                        <div className="p-2.5 bg-[#171454] border border-white/15 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-200 font-medium">
+                              Update password for {pendingUserEmail}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handlePendingResetEmail}
+                              className="text-[11px] text-[#F8C72E] hover:underline cursor-pointer"
+                            >
+                              Send Reset Email
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={pendingNewPassword}
+                              onChange={(e) => setPendingNewPassword(e.target.value)}
+                              placeholder="New password (min 6 chars)"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+                                const lower = 'abcdefghijkmnopqrstuvwxyz';
+                                const digits = '23456789';
+                                const symbols = '!@#$%^&*-_';
+                                const all = upper + lower + digits + symbols;
+                                const buf = new Uint32Array(16);
+                                window.crypto.getRandomValues(buf);
+                                const chars = [
+                                  upper[buf[0] % upper.length],
+                                  lower[buf[1] % lower.length],
+                                  digits[buf[2] % digits.length],
+                                  symbols[buf[3] % symbols.length],
+                                ];
+                                for (let i = 4; i < 16; i++) chars.push(all[buf[i] % all.length]);
+                                setPendingNewPassword(chars.join(''));
+                              }}
+                              className="px-2 py-1.5 text-[11px] font-medium bg-white/10 text-[#F8C72E] border border-white/20 cursor-pointer whitespace-nowrap"
+                            >
+                              Generate
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updatingPendingPw}
+                              onClick={handleUpdatePendingPassword}
+                              className="px-2.5 py-1.5 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer whitespace-nowrap"
+                            >
+                              {updatingPendingPw ? 'Saving...' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
                       )}
-                      <button
-                        type="button"
-                        onClick={onRetryProfile}
-                        className="px-2.5 py-1 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer"
-                      >
-                        Retry
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onSignOutPending}
-                        className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
-                      >
-                        Sign Out
-                      </button>
                     </div>
                   )}
                 </div>
@@ -435,18 +583,31 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                 </div>
               ) : (
                 <form onSubmit={handleEmailAuth} className="space-y-3">
-                  <div className="flex items-center justify-between text-xs text-slate-300">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
                     <span>{emailMode === 'signin' ? 'Sign in with Email' : 'Create Email Account'}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmailMode((m) => (m === 'signin' ? 'signup' : 'signin'));
-                        setErrorMsg(null);
-                      }}
-                      className="text-[#F8C72E] hover:underline cursor-pointer"
-                    >
-                      {emailMode === 'signin' ? 'Create Account' : 'Already have an account?'}
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthEmail(PRIMARY_ADMIN_EMAIL);
+                          if (emailMode === 'signup') setAuthName(PRIMARY_OWNER_NAME);
+                          setErrorMsg(null);
+                        }}
+                        className="text-slate-300 hover:text-[#F8C72E] underline cursor-pointer"
+                      >
+                        Use Owner
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailMode((m) => (m === 'signin' ? 'signup' : 'signin'));
+                          setErrorMsg(null);
+                        }}
+                        className="text-[#F8C72E] hover:underline cursor-pointer"
+                      >
+                        {emailMode === 'signin' ? 'Create Account' : 'Sign In Instead'}
+                      </button>
+                    </div>
                   </div>
 
                   {emailMode === 'signup' && (
@@ -454,7 +615,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                       type="text"
                       value={authName}
                       onChange={(e) => setAuthName(e.target.value)}
-                      placeholder="Full Name"
+                      placeholder="Full Name (e.g. SunMedx mail)"
                       className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
                     />
                   )}
@@ -464,19 +625,59 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                     required
                     value={authEmail}
                     onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="Email address"
+                    placeholder="info@mail.sunmedx.sbs"
                     className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
                   />
 
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Password (min 6 chars)"
-                    className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
-                  />
+                  <div className="space-y-1.5">
+                    <div className="relative flex items-center">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        placeholder="Password (min 6 chars)"
+                        className="w-full pl-3 pr-16 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                      />
+                      <div className="absolute right-2 flex items-center gap-1">
+                        {authPassword && (
+                          <button
+                            type="button"
+                            onClick={handleCopyPassword}
+                            title="Copy password"
+                            className="p-1 text-slate-500 hover:text-[#211D70] cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          title={showPassword ? 'Hide password' : 'Show password'}
+                          className="p-1 text-slate-500 hover:text-[#211D70] cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {emailMode === 'signup' && (
+                      <div className="flex items-center justify-between text-[11px]">
+                        <button
+                          type="button"
+                          onClick={generateStrongPassword}
+                          className="inline-flex items-center gap-1 text-[#F8C72E] hover:underline cursor-pointer"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>Generate Strong Password</span>
+                        </button>
+                        {copiedPassword && (
+                          <span className="text-emerald-300">Password copied</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   <button
                     type="submit"

@@ -49,7 +49,7 @@ import {
   createMailMessage,
   ensureWorkspaceProfile,
   fetchOwnerBookings,
-  PRIMARY_ADMIN_EMAIL,
+  isBootstrapAdminEmail,
   recordDeliveryLog,
 } from './lib/workspaceService';
 import type {
@@ -173,6 +173,9 @@ function SunmedxWorkspace() {
     try {
       if (forceReload) {
         await targetUser.reload();
+        if (targetUser.emailVerified) {
+          await targetUser.getIdToken(true);
+        }
       }
       if (!targetUser.emailVerified) {
         setNeedsEmailVerification(true);
@@ -220,7 +223,7 @@ function SunmedxWorkspace() {
   const profileReady = Boolean(profile);
   const isAdmin = useMemo(() => {
     if (!user?.email) return false;
-    if (user.email === PRIMARY_ADMIN_EMAIL) return true;
+    if (isBootstrapAdminEmail(user.email)) return true;
     return admins.some((a) => a.uid === user.uid);
   }, [user, admins]);
 
@@ -289,7 +292,7 @@ function SunmedxWorkspace() {
     );
 
     let unsubAdmins = () => {};
-    if (user?.email === PRIMARY_ADMIN_EMAIL) {
+    if (isBootstrapAdminEmail(user?.email)) {
       unsubAdmins = onSnapshot(
         query(collection(db, 'admins'), limit(30)),
         (snap) => {

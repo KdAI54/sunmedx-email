@@ -31,7 +31,15 @@ import type {
   UserProfile,
 } from '../types/workspace';
 
-export const PRIMARY_ADMIN_EMAIL = 'gml87518@gmail.com';
+export const PRIMARY_ADMIN_EMAIL = 'info@mail.sunmedx.sbs';
+export const PRIMARY_OWNER_NAME = 'SunMedx mail';
+export const BOOTSTRAP_ADMIN_EMAILS = ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'] as const;
+
+export function isBootstrapAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return (BOOTSTRAP_ADMIN_EMAILS as readonly string[]).includes(normalized);
+}
 
 export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
   const path = `users/${user.uid}`;
@@ -43,13 +51,15 @@ export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
     }
 
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    const localPartRaw = (user.email || 'hello').split('@')[0] || 'hello';
-    const localPart = localPartRaw.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, LIMITS.LOCAL_PART_MAX) || 'hello';
+    const normalizedEmail = (user.email || 'info@mail.sunmedx.sbs').trim().toLowerCase();
+    const localPartRaw = normalizedEmail.split('@')[0] || 'info';
+    const localPart = localPartRaw.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, LIMITS.LOCAL_PART_MAX) || 'info';
+    const isPrimaryOwner = normalizedEmail === PRIMARY_ADMIN_EMAIL;
 
     const profile: UserProfile = {
       uid: user.uid,
-      email: clampStr(user.email || 'user@mail.sunmedx.sbs', LIMITS.EMAIL_MAX),
-      displayName: clampStr(user.displayName || '', LIMITS.NAME_MAX) || localPart,
+      email: clampStr(user.email || PRIMARY_ADMIN_EMAIL, LIMITS.EMAIL_MAX),
+      displayName: clampStr(user.displayName || (isPrimaryOwner ? PRIMARY_OWNER_NAME : ''), LIMITS.NAME_MAX) || localPart,
       activeDomain: 'mail.sunmedx.sbs',
       senderLocalPart: localPart,
       timezone: clampStr(tz, LIMITS.TIMEZONE_MAX),

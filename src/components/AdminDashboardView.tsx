@@ -17,6 +17,7 @@ import {
   dispatchMailViaApi,
   grantAdminAccess,
   PRIMARY_ADMIN_EMAIL,
+  PRIMARY_OWNER_NAME,
   recordDeliveryLog,
   revokeAdminAccess,
   saveDomainConfig,
@@ -744,7 +745,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 In Cloudflare Dashboard, connect your GitHub repo using <strong>Workers Builds</strong> with build command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">bun run build</code> and deploy command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">npx wrangler deploy</code>.
               </li>
               <li>
-                Add encrypted Secrets under <strong>Settings -&gt; Variables and Secrets</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">BREVO_WEBHOOK_SECRET</code>, <code className="font-mono">INBOUND_FORWARD_EMAIL</code>, and <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>. Note: this repo maps Cloudflare&apos;s example <code className="font-mono">index.ts</code> to <code className="font-mono">cloudflare/worker.ts</code> and <code className="font-mono">wrangler.jsonc</code> to <code className="font-mono">wrangler.toml</code>.
+                Add encrypted Secrets under <strong>Settings -&gt; Variables and Secrets</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">BREVO_WEBHOOK_SECRET</code>, <code className="font-mono">INBOUND_FORWARD_EMAIL</code>, and <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>. Worker config lives in <code className="font-mono">wrangler.jsonc</code> and <code className="font-mono">index.ts</code>.
               </li>
               <li>
                 Add your Firebase Web Config variables (<code className="font-mono">VITE_FIREBASE_API_KEY</code>, <code className="font-mono">VITE_FIREBASE_AUTH_DOMAIN</code>, <code className="font-mono">VITE_FIREBASE_PROJECT_ID</code>, <code className="font-mono">VITE_FIREBASE_APP_ID</code>, <code className="font-mono">VITE_FIREBASE_FIRESTORE_DATABASE_ID</code>) in Cloudflare <strong>Variables and Secrets</strong> (since <code className="font-mono">firebase-applet-config.json</code> is gitignored).
@@ -881,8 +882,10 @@ export default {
             <div className="divide-y divide-slate-100 text-xs">
               <div className="py-2.5 flex items-center justify-between">
                 <div>
-                  <div className="font-medium text-slate-900">{PRIMARY_ADMIN_EMAIL}</div>
-                  <div className="text-slate-500">Bootstrapped Root Super Admin</div>
+                  <div className="font-medium text-slate-900">
+                    {PRIMARY_OWNER_NAME} &lt;{PRIMARY_ADMIN_EMAIL}&gt;
+                  </div>
+                  <div className="text-slate-500">Primary App Owner · Root Super Admin</div>
                 </div>
                 <span className="font-mono text-[#211D70] font-medium">super_admin</span>
               </div>
