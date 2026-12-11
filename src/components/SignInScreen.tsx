@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   getRedirectResult,
   GoogleAuthProvider,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  updateProfile,
 } from 'firebase/auth';
 import { CheckCircle2, Mail, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
@@ -13,6 +18,8 @@ import { SunmedxLogo } from './SunmedxLogo';
 interface SignInScreenProps {
   profileError?: string | null;
   pendingUserEmail?: string | null;
+  needsEmailVerification?: boolean;
+  onResendVerification?: () => Promise<void>;
   onRetryProfile?: () => void;
   onSignOutPending?: () => void;
 }
@@ -23,11 +30,11 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
       ? String((err as { code?: unknown }).code)
       : '';
   const rawMessage =
-    err instanceof Error ? err.message : 'Unable to complete Google sign-in. Please try again.';
+    err instanceof Error ? err.message : 'Unable to complete sign-in. Please try again.';
 
   if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
     return {
-      message: `Domain "${window.location.hostname}" is not yet authorized in Firebase Auth. Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.`,
+      message: `Domain "${window.location.hostname}" is not yet authorized in Firebase Auth.`,
       canUseRedirect: false,
     };
   }
@@ -45,7 +52,26 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
   }
   if (code === 'auth/operation-not-allowed') {
     return {
-      message: 'Google Sign-In is disabled on this Firebase project.',
+      message:
+        'Enable Email/Password sign-in in Firebase Console -> Authentication -> Sign-in method.',
+      canUseRedirect: false,
+    };
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return {
+      message: 'Invalid email or password. Check your credentials or create an account.',
+      canUseRedirect: false,
+    };
+  }
+  if (code === 'auth/email-already-in-use') {
+    return {
+      message: 'An account with this email already exists. Switch to Email Sign In.',
+      canUseRedirect: false,
+    };
+  }
+  if (code === 'auth/weak-password') {
+    return {
+      message: 'Password must be at least 6 characters.',
       canUseRedirect: false,
     };
   }
@@ -55,12 +81,22 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
 export const SignInScreen: React.FC<SignInScreenProps> = ({
   profileError,
   pendingUserEmail,
+  needsEmailVerification,
+  onResendVerification,
   onRetryProfile,
   onSignOutPending,
 }) => {
+  const [authTab, setAuthTab] = useState<'google' | 'email'>('google');
+  const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authName, setAuthName] = useState('');
+
   const [signingIn, setSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [showRedirectFallback, setShowRedirectFallback] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
   const [enquiryOpen, setEnquiryOpen] = useState(false);
 
   // Separate Enquiry Modal State
@@ -91,6 +127,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
     }
     setSigningIn(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
@@ -107,6 +144,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
     if (!auth) return;
     setSigningIn(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
@@ -115,6 +153,64 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       const formatted = formatAuthError(err);
       setErrorMsg(formatted.message);
       setSigningIn(false);
+    }
+  };
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth) {
+      setErrorMsg('Firebase authentication is not initialized yet.');
+      return;
+    }
+    setSigningIn(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setShowRedirectFallback(false);
+    try {
+      if (emailMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, authEmail.trim(), authPassword);
+        if (authName.trim()) {
+          await updateProfile(cred.user, { displayName: authName.trim() });
+        }
+        await sendEmailVerification(cred.user);
+        setInfoMsg('Verification email sent. Check your inbox, verify your email, then click Retry.');
+      } else {
+        await signInWithEmailAndPassword(auth, authEmail.trim(), authPassword);
+      }
+    } catch (err) {
+      const formatted = formatAuthError(err);
+      setErrorMsg(formatted.message);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (!auth || !authEmail.trim()) {
+      setErrorMsg('Enter your email address above first to reset your password.');
+      return;
+    }
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await sendPasswordResetEmail(auth, authEmail.trim());
+      setInfoMsg(`Password reset email sent to ${authEmail.trim()}.`);
+    } catch (err) {
+      setErrorMsg(formatAuthError(err).message);
+    }
+  };
+
+  const handleResendVerificationClick = async () => {
+    if (!onResendVerification) return;
+    setResendingVerify(true);
+    setInfoMsg(null);
+    try {
+      await onResendVerification();
+      setInfoMsg('Verification email re-sent. Open the link in your inbox, then click Retry.');
+    } catch (err) {
+      setErrorMsg(formatAuthError(err).message);
+    } finally {
+      setResendingVerify(false);
     }
   };
 
@@ -237,19 +333,52 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
           {/* Dedicated Standalone Sign-In Window */}
           <div className="lg:col-span-5">
             <div className="bg-[#211D70] text-white p-7 shadow-xl space-y-5 border border-[#2F3A95]">
-              <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-4">
                 <h2 className="font-display text-xl font-bold text-[#F9CB2F]">
                   Workspace Sign In
                 </h2>
-                <p className="text-xs text-slate-200 leading-relaxed">
-                  Authenticate with your authorized Google account to open your mailbox and admin controls.
-                </p>
+                <div className="flex items-center gap-1 p-0.5 bg-[#171454] rounded text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthTab('google');
+                      setErrorMsg(null);
+                    }}
+                    className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
+                      authTab === 'google'
+                        ? 'bg-[#F8C72E] text-[#1E1B4B]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthTab('email');
+                      setErrorMsg(null);
+                    }}
+                    className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
+                      authTab === 'email'
+                        ? 'bg-[#F8C72E] text-[#1E1B4B]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Email
+                  </button>
+                </div>
               </div>
+
+              {infoMsg && (
+                <div className="p-3 bg-emerald-950/70 border border-emerald-400/50 text-xs text-emerald-100 leading-relaxed">
+                  {infoMsg}
+                </div>
+              )}
 
               {activeError && (
                 <div className="p-3.5 bg-red-950/70 border border-red-400/50 text-xs text-red-100 leading-relaxed space-y-2.5">
                   <div>{activeError}</div>
-                  {showRedirectFallback && (
+                  {authTab === 'google' && showRedirectFallback && (
                     <button
                       type="button"
                       onClick={handleGoogleRedirectSignIn}
@@ -261,6 +390,16 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                   {pendingUserEmail && onRetryProfile && onSignOutPending && (
                     <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/15">
                       <span className="text-[11px] text-slate-300">Signed in as {pendingUserEmail}</span>
+                      {needsEmailVerification && onResendVerification && (
+                        <button
+                          type="button"
+                          disabled={resendingVerify}
+                          onClick={handleResendVerificationClick}
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-white text-[#211D70] cursor-pointer"
+                        >
+                          {resendingVerify ? 'Sending...' : 'Resend Link'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={onRetryProfile}
@@ -280,14 +419,90 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={signingIn}
-                className="w-full py-3 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <span>{signingIn ? 'Connecting to Workspace...' : 'Continue with Google'}</span>
-              </button>
+              {authTab === 'google' ? (
+                <div className="space-y-4">
+                  <p className="text-xs text-slate-200 leading-relaxed">
+                    Sign in with your Google account to open Mail, Calendar, Drive, and Admin Control.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={signingIn}
+                    className="w-full py-3 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{signingIn ? 'Connecting to Workspace...' : 'Continue with Google'}</span>
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleEmailAuth} className="space-y-3">
+                  <div className="flex items-center justify-between text-xs text-slate-300">
+                    <span>{emailMode === 'signin' ? 'Sign in with Email' : 'Create Email Account'}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailMode((m) => (m === 'signin' ? 'signup' : 'signin'));
+                        setErrorMsg(null);
+                      }}
+                      className="text-[#F8C72E] hover:underline cursor-pointer"
+                    >
+                      {emailMode === 'signin' ? 'Create Account' : 'Already have an account?'}
+                    </button>
+                  </div>
+
+                  {emailMode === 'signup' && (
+                    <input
+                      type="text"
+                      value={authName}
+                      onChange={(e) => setAuthName(e.target.value)}
+                      placeholder="Full Name"
+                      className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                    />
+                  )}
+
+                  <input
+                    type="email"
+                    required
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="Email address"
+                    className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                  />
+
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Password (min 6 chars)"
+                    className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={signingIn}
+                    className="w-full py-2.5 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-xs tracking-wide transition-colors cursor-pointer"
+                  >
+                    {signingIn
+                      ? 'Please wait...'
+                      : emailMode === 'signin'
+                      ? 'Sign In with Email'
+                      : 'Create Account'}
+                  </button>
+
+                  {emailMode === 'signin' && (
+                    <div className="text-right">
+                      <button
+                        type="button"
+                        onClick={handlePasswordReset}
+                        className="text-[11px] text-slate-300 hover:text-[#F8C72E] cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                  )}
+                </form>
+              )}
 
               <div className="pt-3 border-t border-white/15 flex items-center justify-between text-xs text-slate-300">
                 <span>Need domain setup or onboarding?</span>

@@ -9,7 +9,14 @@ interface EmailBinding {
     subject: string;
     text?: string;
     html?: string;
-  }): Promise<void>;
+    replyTo?: string;
+    attachments?: Array<{
+      content: string;
+      filename: string;
+      type: string;
+      disposition?: 'attachment' | 'inline';
+    }>;
+  }): Promise<{ messageId?: string } | void>;
 }
 
 interface Env {
@@ -20,6 +27,7 @@ interface Env {
   BREVO_API_KEY?: string;
   BREVO_FROM_EMAIL?: string;
   CLOUDFLARE_FROM_EMAIL?: string;
+  INBOUND_FORWARD_EMAIL?: string;
   INBOUND_WEBHOOK_SECRET?: string;
   BREVO_WEBHOOK_SECRET?: string;
   APP_URL?: string;
@@ -135,7 +143,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
     }
 
     if (chosen === 'brevo') {
-      const effectiveFromEmail = env.BREVO_FROM_EMAIL?.trim() || fromEmail;
+      const effectiveFromEmail = fromEmail || env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const brevoAttachments = rawAttachments
         .filter((item): item is { filename: string; contentText: string } =>
@@ -182,31 +190,49 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
         mode: 'live',
         providerUsed: 'brevo',
         externalId: typeof payload.messageId === 'string' ? payload.messageId : undefined,
-        detail: `Dispatched live via Brevo to ${to}.`,
+        detail: `Dispatched live via Brevo (${effectiveFromEmail}) to ${to}.`,
       });
     }
 
     if (chosen === 'cloudflare' && env.EMAIL) {
-      const effectiveFromEmail = env.CLOUDFLARE_FROM_EMAIL?.trim() || fromEmail;
+      const configuredCfFrom = env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+      const effectiveFromEmail = fromEmail || configuredCfFrom;
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
-      const attachmentText = rawAttachments
+      const cfAttachments = rawAttachments
         .filter((item): item is { filename: string; contentText: string } =>
           Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
         )
-        .map((item) => `\n\n--- Attachment: ${sanitizeStr(item.filename, 160)} ---\n${sanitizeStr(item.contentText, 20000)}`)
-        .join('');
+        .map((item) => ({
+          filename: sanitizeStr(item.filename, 160),
+          content: sanitizeStr(item.contentText, 50000),
+          type: 'text/plain',
+          disposition: 'attachment' as const,
+        }));
+
+      const fullText = text || ' ';
+      const escapedHtml = fullText
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br/>');
 
       try {
-        await env.EMAIL.send({
-          from: effectiveFromEmail,
+        const sendResult = await env.EMAIL.send({
+          from: fromName ? { email: effectiveFromEmail, name: fromName } : effectiveFromEmail,
           to,
           subject,
-          text: `${text || ' '}${attachmentText}`,
+          text: fullText,
+          html: `<div style="font-family: sans-serif; line-height: 1.5; color: #1e293b;">${escapedHtml}</div>`,
+          ...(cfAttachments.length > 0 ? { attachments: cfAttachments } : {}),
         });
         return Response.json({
           ok: true,
           mode: 'live',
           providerUsed: 'cloudflare',
+          externalId:
+            sendResult && typeof sendResult === 'object' && typeof sendResult.messageId === 'string'
+              ? sendResult.messageId
+              : undefined,
           detail: `Dispatched live via Cloudflare Email Sending (${effectiveFromEmail}) to ${to}.`,
         });
       } catch (cfErr) {
@@ -534,5 +560,20 @@ export default {
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  async email(
+    message: {
+      from: string;
+      to: string;
+      headers: Headers;
+      forward(rcptTo: string): Promise<void>;
+    },
+    env: Env
+  ): Promise<void> {
+    const forwardTarget = env.INBOUND_FORWARD_EMAIL?.trim() || env.BREVO_FROM_EMAIL?.trim() || '';
+    if (forwardTarget && EMAIL_RE.test(forwardTarget)) {
+      await message.forward(forwardTarget);
+    }
   },
 };

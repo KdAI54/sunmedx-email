@@ -38,7 +38,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   onClose,
   onNotify,
 }) => {
-  const fromEmail = `${profile.senderLocalPart}@${profile.activeDomain}`;
+  const defaultFromEmail = `${profile.senderLocalPart}@${profile.activeDomain}`;
+  const [fromName, setFromName] = useState(profile.displayName || 'Sunmedx Mail');
+  const [fromEmail, setFromEmail] = useState(initialDraft?.fromEmail || defaultFromEmail);
   const [toEmail, setToEmail] = useState(
     initialDraft?.toEmail || (replyTo ? replyTo.fromEmail : '')
   );
@@ -127,10 +129,16 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
+    const cleanFromEmail = clampStr(fromEmail || defaultFromEmail, LIMITS.EMAIL_MAX);
+    const cleanFromName = clampStr(fromName || profile.displayName || 'Sunmedx Mail', LIMITS.NAME_MAX);
     const cleanTo = clampStr(toEmail, LIMITS.EMAIL_MAX);
     const cleanSubject = clampStr(subject, LIMITS.SUBJECT_MAX);
     const cleanBody = clampStr(bodyText, LIMITS.BODY_MAX);
 
+    if (!REGEX.EMAIL.test(cleanFromEmail)) {
+      setErrorMsg('Please enter a valid From email address (e.g. info@sunmedx.sbs).');
+      return;
+    }
     if (!REGEX.EMAIL.test(cleanTo)) {
       setErrorMsg('Please enter a valid recipient email address.');
       return;
@@ -151,8 +159,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
       const dispatchResult = await dispatchMailViaApi({
         provider,
-        fromName: profile.displayName,
-        fromEmail,
+        fromName: cleanFromName,
+        fromEmail: cleanFromEmail,
         to: cleanTo,
         subject: cleanSubject,
         text: `${cleanBody}${driveSummary}`,
@@ -209,8 +217,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         await createMailMessage(profile.uid, {
           folder: 'sent',
           threadId: replyTo?.threadId || randomId('thr'),
-          fromEmail,
-          fromName: profile.displayName,
+          fromEmail: cleanFromEmail,
+          fromName: cleanFromName,
           toEmail: cleanTo,
           subject: cleanSubject,
           snippet: cleanBody.replace(/\s+/g, ' '),
@@ -278,6 +286,49 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               {errorMsg}
             </div>
           )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">From Name</label>
+              <input
+                type="text"
+                required
+                value={fromName}
+                onChange={(e) => setFromName(e.target.value)}
+                placeholder="Sunmedx Mail"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-slate-600">From Email</label>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setFromEmail('info@sunmedx.sbs')}
+                    className="text-[#211D70] hover:underline cursor-pointer"
+                  >
+                    @sunmedx.sbs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFromEmail('info@mail.sunmedx.sbs')}
+                    className="text-[#211D70] hover:underline cursor-pointer"
+                  >
+                    @mail.sunmedx.sbs
+                  </button>
+                </div>
+              </div>
+              <input
+                type="email"
+                required
+                value={fromEmail}
+                onChange={(e) => setFromEmail(e.target.value)}
+                placeholder="info@sunmedx.sbs"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+              />
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, sendEmailVerification, signOut, type User } from 'firebase/auth';
 import {
   collection,
   limit,
@@ -165,9 +165,23 @@ function SunmedxWorkspace() {
     };
   }, [firebaseReady]);
 
-  const loadUserProfile = useCallback(async (targetUser: User) => {
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+
+  const loadUserProfile = useCallback(async (targetUser: User, forceReload = false) => {
     setProfileError(null);
+    setNeedsEmailVerification(false);
     try {
+      if (forceReload) {
+        await targetUser.reload();
+      }
+      if (!targetUser.emailVerified) {
+        setNeedsEmailVerification(true);
+        setProfile(null);
+        setProfileError(
+          `Verify your email address (${targetUser.email || 'your account'}) using the verification link sent to your inbox, then click Retry.`
+        );
+        return;
+      }
       const prof = await ensureWorkspaceProfile(targetUser);
       setProfile(prof);
     } catch (err) {
@@ -432,7 +446,15 @@ function SunmedxWorkspace() {
       <SignInScreen
         profileError={profileError}
         pendingUserEmail={user?.email || null}
-        onRetryProfile={user ? () => void loadUserProfile(user) : undefined}
+        needsEmailVerification={needsEmailVerification}
+        onResendVerification={
+          user
+            ? async () => {
+                await sendEmailVerification(user);
+              }
+            : undefined
+        }
+        onRetryProfile={user ? () => void loadUserProfile(user, true) : undefined}
         onSignOutPending={user && auth ? () => void signOut(auth) : undefined}
       />
     );

@@ -166,7 +166,7 @@ async function createServer() {
       }
 
       if (chosen === 'brevo') {
-        const effectiveFromEmail = process.env.BREVO_FROM_EMAIL?.trim() || fromEmail;
+        const effectiveFromEmail = fromEmail || process.env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
         const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
         const brevoAttachments = rawAttachments
           .filter((item): item is { filename: string; contentText: string } =>
@@ -208,7 +208,7 @@ async function createServer() {
           mode: 'live',
           providerUsed: 'brevo',
           externalId: typeof payload.messageId === 'string' ? payload.messageId : undefined,
-          detail: `Dispatched live via Brevo to ${to}.`,
+          detail: `Dispatched live via Brevo (${effectiveFromEmail}) to ${to}.`,
         });
         return;
       }
