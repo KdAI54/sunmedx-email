@@ -170,13 +170,24 @@ function SunmedxWorkspace() {
 
   const loadUserProfile = useCallback(async (targetUser: User, forceReload = false) => {
     setProfileError(null);
-    try {
-      if (forceReload) {
+    if (forceReload) {
+      try {
         await targetUser.reload();
         if (targetUser.emailVerified) {
           await targetUser.getIdToken(true);
         }
+      } catch (reloadErr) {
+        console.warn('Non-fatal Auth reload error:', reloadErr);
+        // If already in workspace, notify without disconnecting inbox
+        setProfile((current) => {
+          if (current) {
+            notify('error', 'Network error refreshing verification status. Staying connected to inbox.');
+          }
+          return current;
+        });
       }
+    }
+    try {
       setNeedsEmailVerification(!targetUser.emailVerified);
       const prof = await ensureWorkspaceProfile(targetUser);
       setProfile(prof);
@@ -191,11 +202,15 @@ function SunmedxWorkspace() {
       }
       if (msg.toLowerCase().includes('client is offline')) {
         msg = `${msg} (Database target: ${activeDatabaseId || 'unknown'}. Verify VITE_FIREBASE_FIRESTORE_DATABASE_ID is your Firestore database ID, not a storageBucket.)`;
+      } else if (msg.includes('auth/network-request-failed')) {
+        msg = 'Network request to Firebase Auth failed. Check your connection or browser blocker and click Retry.';
       }
       setProfileError(msg);
-      setProfile(null);
+      if (!forceReload) {
+        setProfile(null);
+      }
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     if (!firebaseReady || !auth) return;
@@ -442,15 +457,8 @@ function SunmedxWorkspace() {
       <SignInScreen
         profileError={profileError}
         pendingUserEmail={user?.email || null}
-        needsEmailVerification={needsEmailVerification}
-        onResendVerification={
-          user
-            ? async () => {
-                await sendEmailVerification(user);
-              }
-            : undefined
-        }
-        onRetryProfile={user ? () => void loadUserProfile(user, true) : undefined}
+        needsEmailVerification={false}
+        onRetryProfile={user ? () => void loadUserProfile(user, false) : undefined}
         onSignOutPending={user && auth ? () => void signOut(auth) : undefined}
       />
     );

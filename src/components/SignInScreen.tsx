@@ -82,6 +82,13 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
       canUseRedirect: false,
     };
   }
+  if (code === 'auth/network-request-failed' || rawMessage.includes('auth/network-request-failed')) {
+    return {
+      message:
+        'Network connection to Firebase Auth failed. Check your internet/VPN or disable blockers on googleapis.com, then retry.',
+      canUseRedirect: false,
+    };
+  }
   return { message: rawMessage, canUseRedirect: true };
 }
 
