@@ -15,8 +15,8 @@
       "remote": true
     }
   ],
- {
-  {
+ 
+  
   // ...
   "vars": {
     "APP_URL": "https://mail.sunmedx.sbs",
