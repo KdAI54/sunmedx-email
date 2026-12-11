@@ -31,21 +31,34 @@ const buildFirebaseConfig: FirebaseAppletConfig = {
     import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || fileConfig?.firestoreDatabaseId || '',
 };
 
+function isLikelyInvalidDbId(dbId: string | undefined): boolean {
+  const val = (dbId || '').trim().toLowerCase();
+  return !val || val.includes('.firebasestorage.app') || val.includes('.appspot.com');
+}
+
 function hasRequiredConfig(cfg: Partial<FirebaseAppletConfig> | null | undefined): cfg is FirebaseAppletConfig {
-  return Boolean(cfg?.apiKey?.trim() && cfg?.projectId?.trim() && cfg?.appId?.trim());
+  return Boolean(
+    cfg?.apiKey?.trim() &&
+      cfg?.projectId?.trim() &&
+      cfg?.appId?.trim() &&
+      !isLikelyInvalidDbId(cfg?.firestoreDatabaseId)
+  );
 }
 
 let appInstance: FirebaseApp | undefined;
 export let db!: Firestore;
 export let auth!: Auth;
 export let isFirebaseConfigured = false;
+export let activeDatabaseId = '';
 
 function initFirebase(cfg: FirebaseAppletConfig): void {
+  const cleanDbId = isLikelyInvalidDbId(cfg.firestoreDatabaseId)
+    ? ''
+    : cfg.firestoreDatabaseId.trim();
   appInstance = getApps()[0] ?? initializeApp(cfg);
-  db = cfg.firestoreDatabaseId?.trim()
-    ? getFirestore(appInstance, cfg.firestoreDatabaseId.trim())
-    : getFirestore(appInstance);
+  db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
   auth = getAuth(appInstance);
+  activeDatabaseId = cleanDbId || '(default)';
   isFirebaseConfigured = true;
   void testConnection();
 }
@@ -63,19 +76,41 @@ export async function ensureFirebaseReady(): Promise<boolean> {
   runtimeInitPromise = (async () => {
     try {
       const res = await fetch('/api/firebase-config');
-      if (!res.ok) return false;
-      const runtimeCfg = (await res.json()) as Partial<FirebaseAppletConfig>;
-      if (!hasRequiredConfig(runtimeCfg)) return false;
-      initFirebase({
-        apiKey: runtimeCfg.apiKey.trim(),
-        authDomain:
-          runtimeCfg.authDomain?.trim() || `${runtimeCfg.projectId.trim()}.firebaseapp.com`,
-        projectId: runtimeCfg.projectId.trim(),
-        storageBucket: runtimeCfg.storageBucket?.trim() || '',
-        messagingSenderId: runtimeCfg.messagingSenderId?.trim() || '',
-        appId: runtimeCfg.appId.trim(),
-        firestoreDatabaseId: runtimeCfg.firestoreDatabaseId?.trim() || '',
-      });
+      const runtimeCfg = res.ok
+        ? ((await res.json()) as Partial<FirebaseAppletConfig>)
+        : {};
+
+      const merged: FirebaseAppletConfig = {
+        apiKey: (runtimeCfg.apiKey || buildFirebaseConfig.apiKey || '').trim(),
+        authDomain: (
+          runtimeCfg.authDomain ||
+          buildFirebaseConfig.authDomain ||
+          ((runtimeCfg.projectId || buildFirebaseConfig.projectId)
+            ? `${(runtimeCfg.projectId || buildFirebaseConfig.projectId).trim()}.firebaseapp.com`
+            : '')
+        ).trim(),
+        projectId: (runtimeCfg.projectId || buildFirebaseConfig.projectId || '').trim(),
+        storageBucket: (runtimeCfg.storageBucket || buildFirebaseConfig.storageBucket || '').trim(),
+        messagingSenderId: (
+          runtimeCfg.messagingSenderId ||
+          buildFirebaseConfig.messagingSenderId ||
+          ''
+        ).trim(),
+        appId: (runtimeCfg.appId || buildFirebaseConfig.appId || '').trim(),
+        firestoreDatabaseId: (
+          (!isLikelyInvalidDbId(runtimeCfg.firestoreDatabaseId)
+            ? runtimeCfg.firestoreDatabaseId
+            : !isLikelyInvalidDbId(buildFirebaseConfig.firestoreDatabaseId)
+            ? buildFirebaseConfig.firestoreDatabaseId
+            : '') || ''
+        ).trim(),
+      };
+
+      if (!merged.apiKey || !merged.projectId || !merged.appId) {
+        return false;
+      }
+
+      initFirebase(merged);
       return true;
     } catch {
       return false;

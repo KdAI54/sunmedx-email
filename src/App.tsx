@@ -36,6 +36,7 @@ import { PublicShareView } from './components/PublicShareView';
 import { SignInScreen } from './components/SignInScreen';
 import { SunmedxLogo } from './components/SunmedxLogo';
 import {
+  activeDatabaseId,
   auth,
   db,
   ensureFirebaseReady,
@@ -177,6 +178,9 @@ function SunmedxWorkspace() {
         if (parsed.error) msg = parsed.error;
       } catch {
         // Keep string message
+      }
+      if (msg.toLowerCase().includes('client is offline')) {
+        msg = `${msg} (Database target: ${activeDatabaseId || 'unknown'}. Verify VITE_FIREBASE_FIRESTORE_DATABASE_ID is your Firestore database ID, not a storageBucket.)`;
       }
       setProfileError(msg);
       setProfile(null);
