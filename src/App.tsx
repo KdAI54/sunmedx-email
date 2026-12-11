@@ -166,10 +166,10 @@ function SunmedxWorkspace() {
   }, [firebaseReady]);
 
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [dismissVerifyBanner, setDismissVerifyBanner] = useState(false);
 
   const loadUserProfile = useCallback(async (targetUser: User, forceReload = false) => {
     setProfileError(null);
-    setNeedsEmailVerification(false);
     try {
       if (forceReload) {
         await targetUser.reload();
@@ -177,14 +177,7 @@ function SunmedxWorkspace() {
           await targetUser.getIdToken(true);
         }
       }
-      if (!targetUser.emailVerified) {
-        setNeedsEmailVerification(true);
-        setProfile(null);
-        setProfileError(
-          `Verify your email address (${targetUser.email || 'your account'}) using the verification link sent to your inbox, then click Retry.`
-        );
-        return;
-      }
+      setNeedsEmailVerification(!targetUser.emailVerified);
       const prof = await ensureWorkspaceProfile(targetUser);
       setProfile(prof);
     } catch (err) {
@@ -222,7 +215,7 @@ function SunmedxWorkspace() {
   const uid = user?.uid || '';
   const profileReady = Boolean(profile);
   const isAdmin = useMemo(() => {
-    if (!user?.email) return false;
+    if (!user?.email || !user.emailVerified) return false;
     if (isBootstrapAdminEmail(user.email)) return true;
     return admins.some((a) => a.uid === user.uid);
   }, [user, admins]);
@@ -292,7 +285,7 @@ function SunmedxWorkspace() {
     );
 
     let unsubAdmins = () => {};
-    if (isBootstrapAdminEmail(user?.email)) {
+    if (user?.emailVerified && isBootstrapAdminEmail(user?.email)) {
       unsubAdmins = onSnapshot(
         query(collection(db, 'admins'), limit(30)),
         (snap) => {
@@ -640,6 +633,46 @@ function SunmedxWorkspace() {
             </button>
           </div>
         </header>
+
+        {needsEmailVerification && !dismissVerifyBanner && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <span>
+              <strong>{user.email}</strong> is not email-verified yet (add Cloudflare MX routing for{' '}
+              <code className="font-mono">mail.sunmedx.sbs</code> to receive verification mail).
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await sendEmailVerification(user);
+                    notify('info', `Verification link sent to ${user.email}.`);
+                  } catch (err) {
+                    notify('error', err instanceof Error ? err.message : 'Unable to send verification link.');
+                  }
+                }}
+                className="px-2.5 py-1 bg-white border border-amber-300 text-amber-900 font-medium rounded hover:bg-amber-100 cursor-pointer"
+              >
+                Resend Link
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadUserProfile(user, true)}
+                className="px-2.5 py-1 bg-[#211D70] text-white font-medium rounded hover:bg-[#2F3A95] cursor-pointer"
+              >
+                Refresh Status
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissVerifyBanner(true)}
+                aria-label="Dismiss banner"
+                className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 min-h-0 p-4 sm:p-5 flex flex-col overflow-hidden">
           {section === 'mail' && (

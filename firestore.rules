@@ -29,7 +29,7 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null;
     }
 
     function isOwner(uid) {
@@ -37,7 +37,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() && (
+      return isSignedIn() &&
+        request.auth.token.email_verified == true && (
         request.auth.token.email in ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );

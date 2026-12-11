@@ -24,11 +24,11 @@ export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
   },
   {
     id: 2,
-    name: 'Unverified Email Write',
-    collectionPath: '/users/userA/messages/msg1',
+    name: 'Unverified Email Admin Escalation',
+    collectionPath: '/admins/adm1',
     operation: 'create',
     auth: { uid: 'userA', emailVerified: false },
-    payload: { ownerUid: 'userA', subject: 'Hi' },
+    payload: { uid: 'adm1', email: 'info@mail.sunmedx.sbs', role: 'super_admin' },
     expectedResult: 'PERMISSION_DENIED',
   },
   {
