@@ -607,8 +607,12 @@ export default {
   },
 
   async email(message: InboundEmailMessage, env: Env): Promise<void> {
-    const forwardTarget = env.INBOUND_FORWARD_EMAIL?.trim() || env.BREVO_FROM_EMAIL?.trim() || '';
-    if (forwardTarget && EMAIL_RE.test(forwardTarget)) {
+    const forwardTarget = env.INBOUND_FORWARD_EMAIL?.trim() || '';
+    if (
+      forwardTarget &&
+      EMAIL_RE.test(forwardTarget) &&
+      forwardTarget.toLowerCase() !== (message.to || '').trim().toLowerCase()
+    ) {
       await message.forward(forwardTarget);
     }
   },
