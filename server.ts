@@ -229,6 +229,98 @@ async function createServer() {
     }
   });
 
+  // 2b. Portal Enquiry / Workspace Access Request (Brevo/Resend notification or sandbox ack)
+  app.post('/api/enquiry', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const fullName = sanitizeStr(body.fullName, 100);
+      const email = sanitizeStr(body.email, 254);
+      const phone = sanitizeStr(body.phone, 32);
+      const domain = sanitizeStr(body.domain || 'sunmedx.sbs', 120);
+      const experienceLevel = sanitizeStr(body.experienceLevel, 64);
+      const qualification = sanitizeStr(body.qualification, 80);
+
+      if (!fullName || !EMAIL_RE.test(email)) {
+        res.status(400).json({ ok: false, error: 'Please enter a valid full name and email address.' });
+        return;
+      }
+
+      const brevoKey = process.env.BREVO_API_KEY?.trim() || '';
+      const resendKey = process.env.RESEND_API_KEY?.trim() || '';
+      const summaryText = [
+        `New Sunmedx Workspace Enquiry`,
+        `Name: ${fullName}`,
+        `Email: ${email}`,
+        `Phone: ${phone || 'Not provided'}`,
+        `Target Domain: ${domain}`,
+        `Team / Experience: ${experienceLevel || 'Not specified'}`,
+        `Track / Role: ${qualification || 'Not specified'}`,
+      ].join('\n');
+
+      if (brevoKey) {
+        const senderEmail = process.env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+        const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            'api-key': brevoKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            sender: { name: 'Sunmedx Email Portal', email: senderEmail },
+            to: [{ email }],
+            subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
+            textContent: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+          }),
+        });
+        if (upstream.ok) {
+          res.json({
+            ok: true,
+            mode: 'live',
+            detail: `Enquiry confirmed via Brevo to ${email}.`,
+          });
+          return;
+        }
+      }
+
+      if (resendKey) {
+        const senderEmail = process.env.RESEND_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+        const upstream = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: `Sunmedx Email Portal <${senderEmail}>`,
+            to: [email],
+            subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
+            text: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+          }),
+        });
+        if (upstream.ok) {
+          res.json({
+            ok: true,
+            mode: 'live',
+            detail: `Enquiry confirmed via Resend to ${email}.`,
+          });
+          return;
+        }
+      }
+
+      res.json({
+        ok: true,
+        mode: 'sandbox',
+        detail: `Enquiry recorded for ${fullName} (${email}).`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to submit enquiry.',
+      });
+    }
+  });
+
   // 3. Inbound Cloudflare Email Routing Worker Webhook
   app.post('/api/webhooks/inbound-email', (req: Request, res: Response) => {
     const expectedSecret = process.env.INBOUND_WEBHOOK_SECRET?.trim() || '';

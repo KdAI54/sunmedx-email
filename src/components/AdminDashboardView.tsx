@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
@@ -106,6 +106,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [savingAdmin, setSavingAdmin] = useState(false);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!primaryDomain) return;
+    setDomainName(primaryDomain.domainName || 'sunmedx.sbs');
+    setSenderPrefix(primaryDomain.senderPrefix || profile.senderLocalPart);
+    setSenderName(primaryDomain.senderName || profile.displayName);
+    setPreferredProvider(primaryDomain.preferredProvider || 'brevo');
+    setCfRoutingEnabled(Boolean(primaryDomain.cfRoutingEnabled));
+  }, [primaryDomain, profile.displayName, profile.senderLocalPart]);
 
   const totalDriveBytes = driveFiles.reduce((acc, f) => acc + (f.sizeBytes || 0), 0);
 
@@ -272,19 +281,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto space-y-5 pr-0.5">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-[#211D70] text-white border border-[#2F3A95] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-teal-600" />
-            <h1 className="font-display text-lg font-bold text-slate-900">
+            <ShieldCheck className="w-5 h-5 text-[#F8C72E]" />
+            <h1 className="font-display text-lg font-bold text-white">
               Admin Control Center
             </h1>
           </div>
-          <p className="text-xs text-slate-500">
-            Manage Resend & Brevo relays, custom-domain DNS, Cloudflare Email Routing webhooks, delivery logs, and admin access.
+          <p className="text-xs text-slate-200">
+            Manage Resend &amp; Brevo relays, custom-domain DNS, Cloudflare Email Routing webhooks, delivery logs, and admin access.
           </p>
         </div>
-        <div className="text-xs text-slate-600 font-mono">
+        <div className="text-xs text-[#F8C72E] font-mono font-medium">
           {isAdmin ? `Admin Verified · ${profile.email}` : `Workspace Owner · ${profile.email}`}
         </div>
       </div>
@@ -421,7 +430,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   required
                   value={senderName}
                   onChange={(e) => setSenderName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
               <div>
@@ -431,7 +440,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   required
                   value={senderPrefix}
                   onChange={(e) => setSenderPrefix(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
               <div>
@@ -441,7 +450,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   required
                   value={domainName}
                   onChange={(e) => setDomainName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
             </div>
@@ -463,7 +472,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <button
                 type="submit"
                 disabled={savingDomain}
-                className="px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg cursor-pointer"
               >
                 {savingDomain ? 'Saving...' : 'Save Relay Config'}
               </button>
@@ -505,13 +514,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   type="email"
                   value={testRecipient}
                   onChange={(e) => setTestRecipient(e.target.value)}
-                  className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
                 <button
                   type="button"
                   disabled={testingSend}
                   onClick={handleRunTestSend}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg whitespace-nowrap cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{testingSend ? 'Testing...' : 'Test Send'}</span>
@@ -547,12 +556,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 value={extraDomain}
                 onChange={(e) => setExtraDomain(e.target.value)}
                 placeholder="clinic.sunmedx.com"
-                className="flex-1 px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                className="flex-1 px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
               />
               <button
                 type="submit"
                 disabled={addingDomain}
-                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add</span>
@@ -629,14 +638,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     },
                   ].map((rec) => (
                     <tr key={rec.id}>
-                      <td className="py-2.5 pr-3 font-semibold text-teal-700">{rec.type}</td>
+                      <td className="py-2.5 pr-3 font-semibold text-[#211D70]">{rec.type}</td>
                       <td className="py-2.5 pr-3 text-slate-700">{rec.host}</td>
                       <td className="py-2.5 pr-3 text-slate-600 break-all">{rec.value}</td>
                       <td className="py-2.5 text-right">
                         <button
                           type="button"
                           onClick={() => copyText(rec.id, rec.value)}
-                          className="p-1 text-slate-400 hover:text-teal-700 cursor-pointer"
+                          className="p-1 text-slate-400 hover:text-[#211D70] cursor-pointer"
                         >
                           {copiedId === rec.id ? (
                             <Check className="w-3.5 h-3.5 text-teal-600" />
@@ -690,7 +699,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     `export default {\n  async email(message, env) {\n    const raw = await new Response(message.raw).text();\n    const subject = message.headers.get('subject') || '(No Subject)';\n    const idx = raw.indexOf('\\r\\n\\r\\n');\n    const bodyText = idx !== -1 ? raw.slice(idx + 4, idx + 20000) : raw.slice(0, 20000);\n    await fetch(env.SUNMEDX_WEBHOOK_URL, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json', 'X-Webhook-Secret': env.INBOUND_WEBHOOK_SECRET },\n      body: JSON.stringify({ fromEmail: message.from, toEmail: message.to, subject, bodyText })\n    });\n  }\n};`
                   )
                 }
-                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#211D70] cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>Copy Worker</span>
@@ -797,7 +806,7 @@ export default {
                   <div className="font-medium text-slate-900">{PRIMARY_ADMIN_EMAIL}</div>
                   <div className="text-slate-500">Bootstrapped Root Super Admin</div>
                 </div>
-                <span className="font-mono text-teal-700 font-medium">super_admin</span>
+                <span className="font-mono text-[#211D70] font-medium">super_admin</span>
               </div>
               {admins.map((adm) => (
                 <div key={adm.id} className="py-2.5 flex items-center justify-between gap-3">
@@ -846,7 +855,7 @@ export default {
                     value={newAdminUid}
                     onChange={(e) => setNewAdminUid(e.target.value)}
                     placeholder="Firebase Auth UID"
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
                 <div>
@@ -857,7 +866,7 @@ export default {
                     value={newAdminEmail}
                     onChange={(e) => setNewAdminEmail(e.target.value)}
                     placeholder="colleague@sunmedx.com"
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
                 <div>
@@ -874,7 +883,7 @@ export default {
                 <button
                   type="submit"
                   disabled={savingAdmin}
-                  className="w-full py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg cursor-pointer"
+                  className="w-full py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg cursor-pointer"
                 >
                   {savingAdmin ? 'Saving...' : 'Grant Admin Role'}
                 </button>

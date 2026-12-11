@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Download, FileText } from 'lucide-react';
 import { fetchPublicShare } from '../lib/workspaceService';
 import { formatBytes } from '../lib/validators';
+import { SunmedxLogo } from './SunmedxLogo';
 import type { PublicShare } from '../types/workspace';
 
 interface PublicShareViewProps {
@@ -52,7 +53,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="bg-white border-b border-slate-200 px-6 h-14 flex items-center justify-between">
-        <span className="font-display font-bold text-base text-slate-900">Sunmedx Drive</span>
+        <SunmedxLogo variant="light" size="sm" />
         {onBackToWorkspace && (
           <button
             type="button"
@@ -79,7 +80,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
           <div className="max-w-2xl w-full bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
               <div className="flex items-center gap-3 min-w-0">
-                <FileText className="w-5 h-5 text-teal-600 shrink-0" />
+                <FileText className="w-5 h-5 text-[#211D70] shrink-0" />
                 <div className="min-w-0">
                   <h1 className="font-display text-base font-semibold text-slate-900 truncate">
                     {share.name}
@@ -92,7 +93,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
               <button
                 type="button"
                 onClick={handleDownload}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download File</span>

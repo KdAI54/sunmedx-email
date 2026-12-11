@@ -69,6 +69,21 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
 
     if (chosen === 'resend') {
       const effectiveFromEmail = env.RESEND_FROM_EMAIL?.trim() || fromEmail;
+      const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+      const resendAttachments = rawAttachments
+        .filter((item): item is { filename: string; contentText: string } =>
+          Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
+        )
+        .map((item) => {
+          const bytes = new TextEncoder().encode(sanitizeStr(item.contentText, 100000));
+          let bin = '';
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return {
+            filename: sanitizeStr(item.filename, 160),
+            content: btoa(bin),
+          };
+        });
+
       const upstream = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -80,6 +95,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to: [to],
           subject,
           text,
+          ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
         }),
       });
       const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
@@ -192,6 +208,97 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
   });
 }
 
+async function handleEnquiry(request: Request, env: Env): Promise<Response> {
+  try {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const fullName = sanitizeStr(body.fullName, 100);
+    const email = sanitizeStr(body.email, 254);
+    const phone = sanitizeStr(body.phone, 32);
+    const domain = sanitizeStr(body.domain || 'sunmedx.sbs', 120);
+    const experienceLevel = sanitizeStr(body.experienceLevel, 64);
+    const qualification = sanitizeStr(body.qualification, 80);
+
+    if (!fullName || !EMAIL_RE.test(email)) {
+      return Response.json(
+        { ok: false, error: 'Please enter a valid full name and email address.' },
+        { status: 400 }
+      );
+    }
+
+    const brevoKey = env.BREVO_API_KEY?.trim() || '';
+    const resendKey = env.RESEND_API_KEY?.trim() || '';
+    const summaryText = [
+      `New Sunmedx Workspace Enquiry`,
+      `Name: ${fullName}`,
+      `Email: ${email}`,
+      `Phone: ${phone || 'Not provided'}`,
+      `Target Domain: ${domain}`,
+      `Team / Experience: ${experienceLevel || 'Not specified'}`,
+      `Track / Role: ${qualification || 'Not specified'}`,
+    ].join('\n');
+
+    if (brevoKey) {
+      const senderEmail = env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+      const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: 'Sunmedx Email Portal', email: senderEmail },
+          to: [{ email }],
+          subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
+          textContent: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+        }),
+      });
+      if (upstream.ok) {
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          detail: `Enquiry confirmed via Brevo to ${email}.`,
+        });
+      }
+    }
+
+    if (resendKey) {
+      const senderEmail = env.RESEND_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+      const upstream = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: `Sunmedx Email Portal <${senderEmail}>`,
+          to: [email],
+          subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
+          text: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+        }),
+      });
+      if (upstream.ok) {
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          detail: `Enquiry confirmed via Resend to ${email}.`,
+        });
+      }
+    }
+
+    return Response.json({
+      ok: true,
+      mode: 'sandbox',
+      detail: `Enquiry recorded for ${fullName} (${email}).`,
+    });
+  } catch (err) {
+    return Response.json(
+      { ok: false, error: err instanceof Error ? err.message : 'Unable to submit enquiry.' },
+      { status: 500 }
+    );
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -244,6 +351,10 @@ export default {
 
     if (url.pathname === '/api/mail/send' && request.method === 'POST') {
       return handleMailSend(request, env);
+    }
+
+    if (url.pathname === '/api/enquiry' && request.method === 'POST') {
+      return handleEnquiry(request, env);
     }
 
     if (url.pathname === '/api/webhooks/inbound-email' && request.method === 'POST') {

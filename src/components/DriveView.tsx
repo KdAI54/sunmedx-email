@@ -115,6 +115,8 @@ export const DriveView: React.FC<DriveViewProps> = ({
       setNewContent('');
       setNewPublic(false);
       onNotify('success', `Saved "${newName.trim()}" to Cloud Drive.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to save Drive file.');
     } finally {
       setSaving(false);
     }
@@ -180,7 +182,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
           <button
             type="button"
             onClick={() => setShowUploadModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Upload / New File</span>
@@ -202,7 +204,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowUploadModal(true)}
-                className="px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg cursor-pointer"
               >
                 Upload First File
               </button>
@@ -238,7 +240,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-slate-600">
                         {file.isPublic ? (
-                          <span className="inline-flex items-center gap-1 text-teal-700 font-medium">
+                          <span className="inline-flex items-center gap-1 text-[#211D70] font-medium">
                             <Globe className="w-3 h-3" />
                             <span>Public Link</span>
                           </span>
@@ -304,7 +306,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onSendViaMail(selectedFile)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5" />
                   <span>Send via Mail</span>
@@ -451,7 +453,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
                   {saving ? 'Saving...' : 'Save to Drive'}
                 </button>

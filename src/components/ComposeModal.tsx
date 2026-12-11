@@ -275,7 +275,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 value={toEmail}
                 onChange={(e) => setToEmail(e.target.value)}
                 placeholder="patient@example.com"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
               />
             </div>
 
@@ -284,7 +284,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value as OutboundProvider)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#211D70]"
               >
                 <option value="auto">
                   Auto ({serverStatus.resendConfigured ? 'Resend' : serverStatus.brevoConfigured ? 'Brevo' : 'Sandbox'})
@@ -308,7 +308,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="Appointment confirmation or update"
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
             />
           </div>
 
@@ -320,7 +320,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               value={bodyText}
               onChange={(e) => setBodyText(e.target.value)}
               placeholder="Write your message..."
-              className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 leading-relaxed resize-y"
+              className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70] leading-relaxed resize-y"
             />
           </div>
 
@@ -409,7 +409,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Send className="w-4 h-4" />
               <span>{submitting ? 'Sending...' : 'Send Message'}</span>

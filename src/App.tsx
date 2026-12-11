@@ -34,6 +34,7 @@ import { MailView } from './components/MailView';
 import { PublicBookingView } from './components/PublicBookingView';
 import { PublicShareView } from './components/PublicShareView';
 import { SignInScreen } from './components/SignInScreen';
+import { SunmedxLogo } from './components/SunmedxLogo';
 import {
   auth,
   db,
@@ -86,6 +87,7 @@ function SunmedxWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   const [section, setSection] = useState<WorkspaceSection>('mail');
   const [activeFolder, setActiveFolder] = useState<MailFolder>('inbox');
@@ -162,24 +164,39 @@ function SunmedxWorkspace() {
     };
   }, [firebaseReady]);
 
+  const loadUserProfile = useCallback(async (targetUser: User) => {
+    setProfileError(null);
+    try {
+      const prof = await ensureWorkspaceProfile(targetUser);
+      setProfile(prof);
+    } catch (err) {
+      console.error(err);
+      let msg = err instanceof Error ? err.message : 'Unable to initialize your workspace profile.';
+      try {
+        const parsed = JSON.parse(msg) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // Keep string message
+      }
+      setProfileError(msg);
+      setProfile(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (!firebaseReady || !auth) return;
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       if (nextUser) {
-        try {
-          const prof = await ensureWorkspaceProfile(nextUser);
-          setProfile(prof);
-        } catch (err) {
-          console.error(err);
-        }
+        await loadUserProfile(nextUser);
       } else {
         setProfile(null);
+        setProfileError(null);
       }
       setAuthReady(true);
     });
     return unsub;
-  }, [firebaseReady]);
+  }, [firebaseReady, loadUserProfile]);
 
   const uid = user?.uid || '';
   const profileReady = Boolean(profile);
@@ -407,7 +424,14 @@ function SunmedxWorkspace() {
   }
 
   if (!user || !profile) {
-    return <SignInScreen />;
+    return (
+      <SignInScreen
+        profileError={profileError}
+        pendingUserEmail={user?.email || null}
+        onRetryProfile={user ? () => void loadUserProfile(user) : undefined}
+        onSignOutPending={user && auth ? () => void signOut(auth) : undefined}
+      />
+    );
   }
 
   const unreadCount = messages.filter((m) => m.folder === 'inbox' && !m.isRead).length;
@@ -432,28 +456,14 @@ function SunmedxWorkspace() {
   ];
 
   const sidebarContent = (
-    <div className="h-full flex flex-col justify-between p-4 bg-slate-50 border-r border-slate-200 w-64">
+    <div className="h-full flex flex-col justify-between p-4 bg-[#211D70] text-white border-r border-[#2F3A95] w-64">
       <div className="space-y-5">
         <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2.5 whitespace-nowrap">
-            <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-              <rect width="28" height="28" rx="7" fill="#0D9488" />
-              <path
-                d="M7 9.5L14 14.5L21 9.5M7.5 8.5H20.5C21.3284 8.5 22 9.17157 22 10V18C22 18.8284 21.3284 19.5 20.5 19.5H7.5C6.67157 19.5 6 18.8284 6 18V10C6 9.17157 6.67157 8.5 7.5 8.5Z"
-                stroke="#FFFFFF"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span className="font-display font-bold text-base tracking-tight text-slate-900">
-              Sunmedx Email
-            </span>
-          </div>
+          <SunmedxLogo variant="dark" size="sm" />
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="lg:hidden p-1 text-slate-500 cursor-pointer"
+            className="lg:hidden p-1 text-slate-300 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -465,7 +475,7 @@ function SunmedxWorkspace() {
             setComposeState({ open: true });
             setMobileNavOpen(false);
           }}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
           <PenSquare className="w-4 h-4" />
           <span>Compose</span>
@@ -484,8 +494,8 @@ function SunmedxWorkspace() {
                 }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-white text-teal-700 border border-slate-200'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+                    ? 'bg-white text-[#211D70] font-semibold'
+                    : 'text-slate-200 hover:text-white hover:bg-[#2F3A95]/70'
                 }`}
               >
                 {item.icon}
@@ -496,8 +506,8 @@ function SunmedxWorkspace() {
         </nav>
 
         {section === 'mail' && (
-          <div className="pt-3 border-t border-slate-200 space-y-1">
-            <div className="px-3 pb-1 text-[11px] font-semibold text-slate-400">Folders</div>
+          <div className="pt-3 border-t border-white/15 space-y-1">
+            <div className="px-3 pb-1 text-[11px] font-semibold text-slate-300/80">Folders</div>
             {folderItems.map((f) => {
               const active = activeFolder === f.id;
               return (
@@ -510,8 +520,8 @@ function SunmedxWorkspace() {
                   }}
                   className={`w-full flex items-center justify-between px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-teal-50 text-teal-800'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/40'
+                      ? 'bg-[#2F3A95] text-[#F8C72E]'
+                      : 'text-slate-200 hover:text-white hover:bg-[#2F3A95]/50'
                   }`}
                 >
                   <span className="flex items-center gap-2">
@@ -519,7 +529,7 @@ function SunmedxWorkspace() {
                     <span>{f.label}</span>
                   </span>
                   {f.count !== undefined && (
-                    <span className="font-mono tabular-nums text-teal-700 font-semibold">
+                    <span className="font-mono tabular-nums text-[#F8C72E] font-semibold">
                       {f.count}
                     </span>
                   )}
@@ -530,9 +540,9 @@ function SunmedxWorkspace() {
         )}
       </div>
 
-      <div className="pt-4 border-t border-slate-200 space-y-1.5 px-1">
-        <div className="text-xs font-medium text-slate-900 truncate">{profile.displayName}</div>
-        <div className="text-[11px] font-mono text-slate-500 truncate">
+      <div className="pt-4 border-t border-white/15 space-y-1 px-1">
+        <div className="text-xs font-semibold text-white truncate">{profile.displayName}</div>
+        <div className="text-[11px] font-mono text-[#F8C72E] truncate">
           {activePrefix}@{activeDomain}
         </div>
       </div>

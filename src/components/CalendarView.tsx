@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   Check,
@@ -87,6 +87,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [bpActive, setBpActive] = useState(bookingProfile?.isActive ?? true);
   const [savingBp, setSavingBp] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (!bookingProfile) return;
+    setBpSlug(bookingProfile.slug);
+    setBpTitle(bookingProfile.title);
+    setBpDesc(bookingProfile.description);
+    setBpDuration(bookingProfile.durationMinutes);
+    setBpStartHour(bookingProfile.startHour);
+    setBpEndHour(bookingProfile.endHour);
+    setBpWorkingDays(bookingProfile.workingDays);
+    setBpActive(bookingProfile.isActive);
+  }, [bookingProfile]);
 
   const weekDates = useMemo(() => {
     const [y, m, d] = anchorDate.split('-').map(Number);
@@ -182,6 +194,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       );
       onNotify('success', editingEvent ? 'Updated calendar event.' : 'Added event to Calendar.');
       setShowEventModal(false);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to save calendar event.');
     } finally {
       setSavingEvt(false);
     }
@@ -206,6 +220,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       setBpSlug(savedSlug);
       onNotify('success', 'Saved public booking link settings.');
       setShowBookingModal(false);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to save booking page settings.');
     } finally {
       setSavingBp(false);
     }
@@ -269,14 +285,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {bookingProfile && (
             <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 text-xs">
-              <Link2 className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+              <Link2 className="w-3.5 h-3.5 text-[#211D70] shrink-0" />
               <span className="font-mono text-slate-700 truncate max-w-[180px]">
                 /book/{bookingProfile.slug}
               </span>
               <button
                 type="button"
                 onClick={copyBookingLink}
-                className="text-teal-700 hover:text-teal-900 font-medium whitespace-nowrap cursor-pointer ml-1"
+                className="text-[#2F3A95] hover:text-teal-900 font-medium whitespace-nowrap cursor-pointer ml-1"
               >
                 {copiedLink ? 'Copied' : 'Copy'}
               </button>
@@ -303,7 +319,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <button
             type="button"
             onClick={() => openNewEvent()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Event</span>
@@ -326,7 +342,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <span className="text-xs font-medium text-slate-500">{WEEKDAY_NAMES[idx]}</span>
                   <div
                     className={`text-sm font-semibold font-mono tabular-nums ${
-                      isToday ? 'text-teal-700' : 'text-slate-900'
+                      isToday ? 'text-[#2F3A95]' : 'text-slate-900'
                     }`}
                   >
                     {dateStr.slice(5)}
@@ -336,7 +352,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   type="button"
                   onClick={() => openNewEvent(dateStr, 540)}
                   title={`Add event on ${dateStr}`}
-                  className="p-1 text-slate-400 hover:text-teal-700 hover:bg-white rounded cursor-pointer"
+                  className="p-1 text-slate-400 hover:text-[#2F3A95] hover:bg-white rounded cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
@@ -402,7 +418,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   value={evtTitle}
                   onChange={(e) => setEvtTitle(e.target.value)}
                   placeholder="Patient Follow-Up Call"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
               <div className="grid grid-cols-3 gap-3">
@@ -413,7 +429,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     required
                     value={evtDate}
                     onChange={(e) => setEvtDate(e.target.value)}
-                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
                 <div>
@@ -421,7 +437,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <select
                     value={evtStartMinutes}
                     onChange={(e) => setEvtStartMinutes(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-600"
+                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#211D70]"
                   >
                     {Array.from({ length: 28 }, (_, i) => (7 * 60) + i * 30).map((mins) => (
                       <option key={mins} value={mins}>
@@ -435,7 +451,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <select
                     value={evtDuration}
                     onChange={(e) => setEvtDuration(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-600"
+                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#211D70]"
                   >
                     <option value={15}>15 min</option>
                     <option value={30}>30 min</option>
@@ -454,7 +470,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     value={evtAttendeeName}
                     onChange={(e) => setEvtAttendeeName(e.target.value)}
                     placeholder="Optional"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
                 <div>
@@ -465,7 +481,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     value={evtAttendeeEmail}
                     onChange={(e) => setEvtAttendeeEmail(e.target.value)}
                     placeholder="guest@example.com"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
               </div>
@@ -476,7 +492,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   maxLength={LIMITS.EVENT_DESC_MAX}
                   value={evtDescription}
                   onChange={(e) => setEvtDescription(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
 
@@ -500,7 +516,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 <button
                   type="submit"
                   disabled={savingEvt}
-                  className="px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
                   {savingEvt ? 'Saving...' : 'Save Event'}
                 </button>
@@ -535,7 +551,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     disabled={Boolean(bookingProfile)}
                     value={bpSlug}
                     onChange={(e) => setBpSlug(slugify(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg disabled:bg-slate-50 focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg disabled:bg-slate-50 focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
                 <div>
@@ -543,7 +559,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <select
                     value={bpDuration}
                     onChange={(e) => setBpDuration(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#211D70]"
                   >
                     <option value={15}>15 minutes</option>
                     <option value={30}>30 minutes</option>
@@ -561,7 +577,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   maxLength={LIMITS.BOOKING_TITLE_MAX}
                   value={bpTitle}
                   onChange={(e) => setBpTitle(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
 
@@ -572,7 +588,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   maxLength={LIMITS.BOOKING_DESC_MAX}
                   value={bpDesc}
                   onChange={(e) => setBpDesc(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
               </div>
 
@@ -627,7 +643,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         }}
                         className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
                           active
-                            ? 'bg-teal-600 text-white border-teal-600'
+                            ? 'bg-[#211D70] text-white border-[#211D70]'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                         }`}
                       >
@@ -643,7 +659,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   type="checkbox"
                   checked={bpActive}
                   onChange={(e) => setBpActive(e.target.checked)}
-                  className="accent-teal-600"
+                  className="accent-[#211D70]"
                 />
                 <span>Public booking link is active and accepting guest slots</span>
               </label>
@@ -654,13 +670,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   onClick={copyBookingLink}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
                 >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-teal-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-[#211D70]" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>Copy Public URL</span>
                 </button>
                 <button
                   type="submit"
                   disabled={savingBp}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
                   <Clock className="w-4 h-4" />
                   <span>{savingBp ? 'Saving...' : 'Save Booking Page'}</span>

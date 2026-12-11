@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Calendar, CheckCircle2, Clock, Globe } from 'lucide-react';
 import { fetchPublicBookingContext, submitPublicBooking } from '../lib/workspaceService';
 import { formatMinutes, LIMITS, REGEX, todayDateStr } from '../lib/validators';
+import { SunmedxLogo } from './SunmedxLogo';
 import type { BookingProfile, BusySlot } from '../types/workspace';
 
 interface PublicBookingViewProps {
@@ -132,7 +133,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="bg-white border-b border-slate-200 px-6 h-14 flex items-center justify-between">
-        <span className="font-display font-bold text-base text-slate-900">Sunmedx Email</span>
+        <SunmedxLogo variant="light" size="sm" />
         {onBackToWorkspace && (
           <button
             type="button"
@@ -157,7 +158,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
           </div>
         ) : confirmedId ? (
           <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-8 space-y-4">
-            <div className="flex items-center gap-3 text-teal-700">
+            <div className="flex items-center gap-3 text-[#211D70]">
               <CheckCircle2 className="w-6 h-6 shrink-0" />
               <h1 className="font-display text-xl font-semibold text-slate-900">Appointment Confirmed</h1>
             </div>
@@ -193,7 +194,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 setGuestEmail('');
                 setNotes('');
               }}
-              className="px-4 py-2 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-[#211D70] bg-teal-50 hover:bg-teal-100 rounded-lg cursor-pointer"
             >
               Book Another Slot
             </button>
@@ -202,7 +203,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
           <div className="max-w-4xl w-full bg-white border border-slate-200 rounded-xl grid grid-cols-1 md:grid-cols-12 overflow-hidden">
             <div className="md:col-span-5 p-6 border-b md:border-b-0 md:border-r border-slate-200 space-y-4 bg-slate-50/60">
               <div className="space-y-1">
-                <p className="text-xs font-medium text-teal-700">{profile.displayName}</p>
+                <p className="text-xs font-medium text-[#211D70]">{profile.displayName}</p>
                 <h1 className="font-display text-xl font-bold text-slate-900 [text-wrap:balance]">
                   {profile.title}
                 </h1>
@@ -244,7 +245,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                       }}
                       className={`px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border transition-colors cursor-pointer ${
                         selectedDate === d
-                          ? 'bg-teal-600 text-white border-teal-600'
+                          ? 'bg-[#211D70] text-white border-[#211D70]'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                       }`}
                     >
@@ -267,7 +268,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                         onClick={() => setSelectedSlot(slot)}
                         className={`px-2.5 py-2 text-xs font-mono tabular-nums rounded-lg border transition-colors cursor-pointer ${
                           selectedSlot === slot
-                            ? 'bg-teal-600 text-white border-teal-600'
+                            ? 'bg-[#211D70] text-white border-[#211D70]'
                             : 'bg-white text-slate-700 border-slate-200 hover:border-teal-400'
                         }`}
                       >
@@ -288,7 +289,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                     value={guestName}
                     onChange={(e) => setGuestName(e.target.value)}
                     placeholder="Full name"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                   <input
                     type="email"
@@ -297,7 +298,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                     value={guestEmail}
                     onChange={(e) => setGuestEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                   />
                 </div>
                 <textarea
@@ -306,12 +307,12 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Optional topic or intake notes..."
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
                 />
                 <button
                   type="submit"
                   disabled={submitting || selectedSlot === null}
-                  className="w-full py-2.5 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+                  className="w-full py-2.5 text-sm font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
                 >
                   {submitting ? 'Confirming...' : 'Confirm Booking'}
                 </button>

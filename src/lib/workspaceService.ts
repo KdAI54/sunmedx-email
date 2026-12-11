@@ -49,7 +49,7 @@ export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
     const profile: UserProfile = {
       uid: user.uid,
       email: clampStr(user.email || 'user@sunmedx.sbs', LIMITS.EMAIL_MAX),
-      displayName: clampStr(user.displayName || localPart, LIMITS.NAME_MAX),
+      displayName: clampStr(user.displayName || '', LIMITS.NAME_MAX) || localPart,
       activeDomain: 'sunmedx.sbs',
       senderLocalPart: localPart,
       timezone: clampStr(tz, LIMITS.TIMEZONE_MAX),
@@ -750,6 +750,32 @@ export async function dispatchMailViaApi(params: {
     ok: boolean;
     mode?: 'live' | 'sandbox';
     providerUsed?: 'resend' | 'brevo' | 'local_sandbox';
+    detail?: string;
+    error?: string;
+  };
+}
+
+export async function submitWorkspaceEnquiry(params: {
+  fullName: string;
+  email: string;
+  phone: string;
+  domain: string;
+  experienceLevel: string;
+  qualification: string;
+}): Promise<{
+  ok: boolean;
+  mode?: 'live' | 'sandbox';
+  detail?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/enquiry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    mode?: 'live' | 'sandbox';
     detail?: string;
     error?: string;
   };

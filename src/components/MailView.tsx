@@ -218,7 +218,7 @@ export const MailView: React.FC<MailViewProps> = ({
             <button
               type="button"
               onClick={() => onCompose()}
-              className="px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               Compose Email
             </button>
@@ -249,7 +249,7 @@ export const MailView: React.FC<MailViewProps> = ({
                     if (e.key === 'Enter' || e.key === ' ') handleOpenMessage(msg);
                   }}
                   className={`px-4 py-3 cursor-pointer transition-colors ${
-                    isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                    isSelected ? 'bg-[#211D70]/5 border-r-2 border-[#211D70]' : 'hover:bg-slate-50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -310,7 +310,7 @@ export const MailView: React.FC<MailViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{formatTimestamp(selectedMessage.createdAt)}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="text-teal-700 font-medium">
+                      <span className="text-[#211D70] font-medium">
                         {DELIVERY_LABELS[selectedMessage.deliveryStatus]}
                       </span>
                     </div>
@@ -321,7 +321,7 @@ export const MailView: React.FC<MailViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onCompose({ draft: selectedMessage })}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <span>Resume Draft</span>
                       </button>
@@ -404,7 +404,7 @@ export const MailView: React.FC<MailViewProps> = ({
                             key={`${name}-${idx}`}
                             type="button"
                             onClick={() => handleDownloadDriveAttachment(driveId, name)}
-                            className="inline-flex items-center gap-1.5 text-xs text-teal-700 hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1.5 text-xs text-[#211D70] hover:underline cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
                             <span>{name}</span>
