@@ -323,7 +323,56 @@ async function createServer() {
     }
   });
 
-  // 2c. Brevo Outbound Transactional Webhook receiver
+  // 2c. Brevo Outbound Transactional Events & Webhook receiver
+  app.get('/api/mail/brevo-events', async (_req: Request, res: Response) => {
+    const brevoKey = process.env.BREVO_API_KEY?.trim() || '';
+    if (!brevoKey) {
+      res.status(400).json({
+        ok: false,
+        error: 'BREVO_API_KEY is not configured in environment variables.',
+        events: [],
+      });
+      return;
+    }
+    try {
+      const upstream = await fetch('https://api.brevo.com/v3/smtp/statistics/events?days=14&limit=25', {
+        headers: {
+          'api-key': brevoKey,
+          Accept: 'application/json',
+        },
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as {
+        events?: Array<Record<string, unknown>>;
+        message?: string;
+      };
+      if (!upstream.ok) {
+        res.status(502).json({
+          ok: false,
+          error: payload.message || 'Unable to fetch events from Brevo API.',
+          events: [],
+        });
+        return;
+      }
+      const events = Array.isArray(payload.events)
+        ? payload.events.map((evt) => ({
+            event: sanitizeStr(evt.event || 'unknown', 40),
+            email: sanitizeStr(evt.email || '', 254),
+            subject: sanitizeStr(evt.subject || '(No Subject)', 240),
+            messageId: sanitizeStr(evt.messageId || evt['message-id'] || '', 200),
+            date: sanitizeStr(evt.date || '', 64),
+            from: sanitizeStr(evt.from || '', 254),
+          }))
+        : [];
+      res.json({ ok: true, events });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Brevo events fetch failed.',
+        events: [],
+      });
+    }
+  });
+
   app.post('/api/webhooks/brevo', (req: Request, res: Response) => {
     const expectedSecret = process.env.BREVO_WEBHOOK_SECRET?.trim() || '';
     if (expectedSecret) {

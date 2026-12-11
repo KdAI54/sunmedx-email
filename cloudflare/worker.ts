@@ -307,6 +307,54 @@ async function handleBrevoWebhook(request: Request, env: Env): Promise<Response>
   });
 }
 
+async function handleBrevoEvents(env: Env): Promise<Response> {
+  const brevoKey = env.BREVO_API_KEY?.trim() || '';
+  if (!brevoKey) {
+    return Response.json(
+      { ok: false, error: 'BREVO_API_KEY is not configured in Cloudflare Secrets.', events: [] },
+      { status: 400 }
+    );
+  }
+  try {
+    const upstream = await fetch('https://api.brevo.com/v3/smtp/statistics/events?days=14&limit=25', {
+      headers: {
+        'api-key': brevoKey,
+        Accept: 'application/json',
+      },
+    });
+    const payload = (await upstream.json().catch(() => ({}))) as {
+      events?: Array<Record<string, unknown>>;
+      message?: string;
+    };
+    if (!upstream.ok) {
+      return Response.json(
+        {
+          ok: false,
+          error: payload.message || 'Unable to fetch events from Brevo API.',
+          events: [],
+        },
+        { status: 502 }
+      );
+    }
+    const events = Array.isArray(payload.events)
+      ? payload.events.map((evt) => ({
+          event: sanitizeStr(evt.event || 'unknown', 40),
+          email: sanitizeStr(evt.email || '', 254),
+          subject: sanitizeStr(evt.subject || '(No Subject)', 240),
+          messageId: sanitizeStr(evt.messageId || evt['message-id'] || '', 200),
+          date: sanitizeStr(evt.date || '', 64),
+          from: sanitizeStr(evt.from || '', 254),
+        }))
+      : [];
+    return Response.json({ ok: true, events });
+  } catch (err) {
+    return Response.json(
+      { ok: false, error: err instanceof Error ? err.message : 'Brevo events fetch failed.', events: [] },
+      { status: 500 }
+    );
+  }
+}
+
 async function handleEnquiry(request: Request, env: Env): Promise<Response> {
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -456,6 +504,10 @@ export default {
 
     if (url.pathname === '/api/enquiry' && request.method === 'POST') {
       return handleEnquiry(request, env);
+    }
+
+    if (url.pathname === '/api/mail/brevo-events' && request.method === 'GET') {
+      return handleBrevoEvents(env);
     }
 
     if (url.pathname === '/api/webhooks/brevo' && request.method === 'POST') {

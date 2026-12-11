@@ -5,6 +5,7 @@ import {
   Globe,
   MailCheck,
   Plus,
+  RefreshCw,
   Send,
   ShieldCheck,
   Trash2,
@@ -12,7 +13,6 @@ import {
   Webhook,
 } from 'lucide-react';
 import {
-  createMailMessage,
   deleteDomainConfig,
   dispatchMailViaApi,
   grantAdminAccess,
@@ -20,6 +20,7 @@ import {
   recordDeliveryLog,
   revokeAdminAccess,
   saveDomainConfig,
+  syncBrevoEventsToFirestore,
   updateWorkspaceProfile,
 } from '../lib/workspaceService';
 import { formatBytes, formatTimestamp, randomId, REGEX } from '../lib/validators';
@@ -74,7 +75,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [domainName, setDomainName] = useState(
     primaryDomain?.domainName && primaryDomain.domainName !== 'sunmedx.com'
       ? primaryDomain.domainName
-      : 'sunmedx.sbs'
+      : 'mail.sunmedx.sbs'
   );
   const [senderPrefix, setSenderPrefix] = useState(
     primaryDomain?.senderPrefix || profile.senderLocalPart
@@ -86,7 +87,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       : 'brevo'
   );
   const [cfRoutingEnabled, setCfRoutingEnabled] = useState(
-    primaryDomain?.cfRoutingEnabled ?? false
+    primaryDomain?.cfRoutingEnabled ?? true
   );
   const [savingDomain, setSavingDomain] = useState(false);
 
@@ -94,10 +95,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [extraDomain, setExtraDomain] = useState('');
   const [addingDomain, setAddingDomain] = useState(false);
 
-  // Test email / webhook simulation
+  // Test email / webhook simulation / Brevo event sync
   const [testRecipient, setTestRecipient] = useState(profile.email);
   const [testingSend, setTestingSend] = useState(false);
   const [simulatingInbound, setSimulatingInbound] = useState(false);
+  const [syncingBrevo, setSyncingBrevo] = useState(false);
 
   // Admin access form
   const [newAdminUid, setNewAdminUid] = useState('');
@@ -109,12 +111,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   useEffect(() => {
     if (!primaryDomain) return;
-    setDomainName(primaryDomain.domainName || 'sunmedx.sbs');
+    setDomainName(primaryDomain.domainName || 'mail.sunmedx.sbs');
     setSenderPrefix(primaryDomain.senderPrefix || profile.senderLocalPart);
     setSenderName(primaryDomain.senderName || profile.displayName);
     setPreferredProvider(primaryDomain.preferredProvider || 'brevo');
     setCfRoutingEnabled(Boolean(primaryDomain.cfRoutingEnabled));
   }, [primaryDomain, profile.displayName, profile.senderLocalPart]);
+
+  const appBaseUrl = (serverStatus.appUrl || window.location.origin).replace(/\/+$/, '');
 
   const totalDriveBytes = driveFiles.reduce((acc, f) => acc + (f.sizeBytes || 0), 0);
 
@@ -261,6 +265,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       onNotify('error', 'Inbound webhook test failed.');
     } finally {
       setSimulatingInbound(false);
+    }
+  };
+
+  const handleSyncBrevoEvents = async () => {
+    setSyncingBrevo(true);
+    try {
+      const existingIds = new Set(deliveryLogs.map((l) => l.id));
+      const res = await syncBrevoEventsToFirestore(profile.uid, existingIds);
+      if (!res.ok) {
+        onNotify('error', res.error || 'Unable to sync Brevo outbound events.');
+        return;
+      }
+      onNotify(
+        res.added > 0 ? 'success' : 'info',
+        res.added > 0
+          ? `Synced ${res.added} new Brevo delivery event(s) to Firestore.`
+          : `Checked ${res.totalFetched} Brevo event(s); logs are up to date.`
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to sync Brevo events.');
+    } finally {
+      setSyncingBrevo(false);
     }
   };
 
@@ -535,12 +561,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <div className="min-w-0">
                 <div className="font-medium text-slate-700">Brevo Outbound Webhook URL</div>
                 <div className="font-mono text-slate-500 truncate">
-                  {window.location.origin}/api/webhooks/brevo
+                  {appBaseUrl}/api/webhooks/brevo
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => copyText('brevoHook', `${window.location.origin}/api/webhooks/brevo`)}
+                onClick={() => copyText('brevoHook', `${appBaseUrl}/api/webhooks/brevo`)}
                 className="p-1.5 text-slate-500 hover:text-[#211D70] shrink-0 cursor-pointer"
                 title="Copy Brevo Webhook URL"
               >
@@ -750,7 +776,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
             <pre className="text-[11px] font-mono bg-slate-900 text-slate-100 p-3.5 rounded-lg overflow-x-auto leading-relaxed">
 {`// Route *@${domainName} -> Email Worker
-// Webhook URL: ${window.location.origin}/api/webhooks/inbound-email
+// Webhook URL: ${appBaseUrl}/api/webhooks/inbound-email
 export default {
   async email(message, env) {
     const raw = await new Response(message.raw).text();
@@ -777,14 +803,23 @@ export default {
 
       {activeTab === 'logs' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <MailCheck className="w-4 h-4 text-teal-600" />
+              <MailCheck className="w-4 h-4 text-[#211D70]" />
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Delivery & Webhook Audit Log
+                Delivery &amp; Webhook Audit Log
               </h2>
+              <span className="text-xs text-slate-500 tabular-nums">({deliveryLogs.length})</span>
             </div>
-            <span className="text-xs text-slate-500 tabular-nums">{deliveryLogs.length} entries</span>
+            <button
+              type="button"
+              disabled={syncingBrevo}
+              onClick={handleSyncBrevoEvents}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingBrevo ? 'animate-spin' : ''}`} />
+              <span>{syncingBrevo ? 'Syncing Brevo...' : 'Sync Brevo Events'}</span>
+            </button>
           </div>
           {deliveryLogs.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">

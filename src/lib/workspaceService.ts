@@ -48,9 +48,9 @@ export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
 
     const profile: UserProfile = {
       uid: user.uid,
-      email: clampStr(user.email || 'user@sunmedx.sbs', LIMITS.EMAIL_MAX),
+      email: clampStr(user.email || 'user@mail.sunmedx.sbs', LIMITS.EMAIL_MAX),
       displayName: clampStr(user.displayName || '', LIMITS.NAME_MAX) || localPart,
-      activeDomain: 'sunmedx.sbs',
+      activeDomain: 'mail.sunmedx.sbs',
       senderLocalPart: localPart,
       timezone: clampStr(tz, LIMITS.TIMEZONE_MAX),
       createdAt: serverTimestamp(),
@@ -64,11 +64,11 @@ export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
     const domainRef = doc(db, 'users', user.uid, 'domains', domainId);
     await setDoc(domainRef, {
       ownerUid: user.uid,
-      domainName: 'sunmedx.sbs',
+      domainName: 'mail.sunmedx.sbs',
       senderName: profile.displayName,
       senderPrefix: localPart,
       preferredProvider: 'brevo',
-      cfRoutingEnabled: false,
+      cfRoutingEnabled: true,
       providerVerified: false,
       verificationStatus: 'sandbox',
       createdAt: serverTimestamp(),
@@ -247,9 +247,11 @@ export async function deleteMailMessagePermanently(uid: string, messageId: strin
 
 export async function recordDeliveryLog(
   uid: string,
-  input: Omit<DeliveryLog, 'id' | 'ownerUid' | 'createdAt'>
+  input: Omit<DeliveryLog, 'id' | 'ownerUid' | 'createdAt'>,
+  explicitId?: string
 ): Promise<void> {
-  const id = randomId('log');
+  const rawId = explicitId ? explicitId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) : '';
+  const id = rawId && REGEX.ID.test(rawId) ? rawId : randomId('log');
   const path = `users/${uid}/deliveryLogs/${id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'deliveryLogs', id), {
@@ -265,6 +267,68 @@ export async function recordDeliveryLog(
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
+}
+
+export async function syncBrevoEventsToFirestore(
+  uid: string,
+  existingLogIds: Set<string>
+): Promise<{ ok: boolean; added: number; totalFetched: number; error?: string }> {
+  const res = await fetch('/api/mail/brevo-events');
+  const data = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    events?: Array<{
+      event: string;
+      email: string;
+      subject: string;
+      messageId: string;
+      date: string;
+      from: string;
+    }>;
+  };
+  if (!data.ok) {
+    return {
+      ok: false,
+      added: 0,
+      totalFetched: 0,
+      error: data.error || 'Unable to sync Brevo events.',
+    };
+  }
+  const events = data.events || [];
+  let added = 0;
+  for (const evt of events) {
+    if (!evt.email || !REGEX.EMAIL.test(evt.email)) continue;
+    const keySource = `${evt.messageId || 'msg'}_${evt.event}_${evt.date || evt.email}`;
+    const docId = `brevo_${keySource.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110)}`;
+    if (existingLogIds.has(docId)) continue;
+
+    const lowerEvent = evt.event.toLowerCase();
+    const mappedStatus: DeliveryLog['status'] =
+      lowerEvent.includes('bounce') ||
+      lowerEvent.includes('blocked') ||
+      lowerEvent.includes('spam') ||
+      lowerEvent.includes('invalid') ||
+      lowerEvent.includes('error')
+        ? 'failed'
+        : lowerEvent.includes('deferred')
+        ? 'sandbox'
+        : 'delivered';
+
+    await recordDeliveryLog(
+      uid,
+      {
+        provider: 'brevo_webhook',
+        direction: 'outbound',
+        recipient: evt.email,
+        subject: evt.subject || '(Brevo Outbound Event)',
+        status: mappedStatus,
+        detail: `${evt.event}${evt.date ? ` at ${evt.date}` : ''}`,
+      },
+      docId
+    );
+    added += 1;
+  }
+  return { ok: true, added, totalFetched: events.length };
 }
 
 export async function saveCalendarEvent(
