@@ -90,7 +90,7 @@ service cloud.firestore {
       data.senderPrefix is string && data.senderPrefix.size() >= 1 && data.senderPrefix.size() <= 64 &&
       data.senderPrefix.matches('^[a-zA-Z0-9._-]+$') &&
       data.preferredProvider is string && data.preferredProvider.size() <= 16 &&
-      data.preferredProvider in ['auto', 'resend', 'brevo'] &&
+      data.preferredProvider in ['auto', 'resend', 'brevo', 'cloudflare'] &&
       data.cfRoutingEnabled is bool &&
       data.providerVerified is bool &&
       data.verificationStatus is string && data.verificationStatus.size() <= 20 &&
@@ -123,7 +123,7 @@ service cloud.firestore {
       data.isRead is bool &&
       data.isStarred is bool &&
       data.deliveryStatus is string && data.deliveryStatus.size() <= 24 &&
-      data.deliveryStatus in ['received', 'sent_resend', 'sent_brevo', 'sent_local', 'draft', 'failed'] &&
+      data.deliveryStatus in ['received', 'sent_resend', 'sent_brevo', 'sent_cloudflare', 'sent_local', 'draft', 'failed'] &&
       data.attachmentNames is list && data.attachmentNames.size() <= 5 &&
       (data.attachmentNames.size() == 0 || (data.attachmentNames[0] is string && data.attachmentNames[0].size() <= 160)) &&
       data.attachmentDriveIds is list && data.attachmentDriveIds.size() <= 5 &&
@@ -141,7 +141,7 @@ service cloud.firestore {
       isValidId(data.ownerUid) &&
       data.ownerUid == uid &&
       data.provider is string && data.provider.size() <= 24 &&
-      data.provider in ['resend', 'brevo', 'cloudflare_inbound', 'local_sandbox'] &&
+      data.provider in ['resend', 'brevo', 'cloudflare', 'cloudflare_inbound', 'brevo_webhook', 'local_sandbox'] &&
       data.direction is string && data.direction.size() <= 16 &&
       data.direction in ['outbound', 'inbound'] &&
       data.recipient is string && data.recipient.size() >= 3 && data.recipient.size() <= 254 &&

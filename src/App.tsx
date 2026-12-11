@@ -362,18 +362,18 @@ function SunmedxWorkspace() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="max-w-xl w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
           <div className="space-y-1.5">
-            <p className="text-xs font-medium text-teal-700">Cloudflare Deployment Configuration</p>
+            <p className="text-xs font-semibold text-[#211D70]">Cloudflare Deployment Configuration</p>
             <h1 className="font-display text-xl font-bold text-slate-900">
               Connect Firebase Web Config to Open Sunmedx Email
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Because <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">firebase-applet-config.json</code> is excluded from Git, your deployed Cloudflare Worker needs your Firebase Web App credentials via environment variables.
+              Because <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">firebase-applet-config.json</code> is excluded from Git, add your Firebase Web App config in Cloudflare Variables and Secrets.
             </p>
           </div>
 
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs text-slate-700">
             <div className="font-semibold text-slate-900">
-              In Cloudflare Workers &amp; Pages -&gt; sunmedx-email -&gt; Settings -&gt; Variables and Secrets (or Build Variables), add:
+              In Cloudflare Workers -&gt; sunmedx-email -&gt; Settings -&gt; Variables and Secrets:
             </div>
             <ul className="font-mono text-[11px] space-y-1 text-slate-700">
               <li>VITE_FIREBASE_API_KEY</li>
@@ -383,7 +383,7 @@ function SunmedxWorkspace() {
               <li>VITE_FIREBASE_FIRESTORE_DATABASE_ID</li>
             </ul>
             <p className="text-slate-500 pt-1 leading-relaxed">
-              Also add <code className="font-mono text-slate-700">{window.location.hostname}</code> to Firebase Console -&gt; Authentication -&gt; Settings -&gt; Authorized domains so Google Sign-In succeeds.
+              Also add <code className="font-mono text-slate-700">{window.location.hostname}</code> to Firebase Console -&gt; Authentication -&gt; Settings -&gt; Authorized domains.
             </p>
           </div>
 
@@ -391,7 +391,7 @@ function SunmedxWorkspace() {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white rounded-lg transition-colors cursor-pointer"
             >
               Retry Connection
             </button>

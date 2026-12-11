@@ -76,7 +76,9 @@ async function createServer() {
     res.json({
       resendConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
       brevoConfigured: Boolean(process.env.BREVO_API_KEY?.trim()),
+      cloudflareEmailConfigured: false,
       inboundWebhookConfigured: Boolean(process.env.INBOUND_WEBHOOK_SECRET?.trim()),
+      brevoWebhookConfigured: Boolean(process.env.BREVO_WEBHOOK_SECRET?.trim()),
       appUrl: process.env.APP_URL || '',
     });
   });
@@ -92,7 +94,7 @@ async function createServer() {
       const subject = sanitizeStr(body.subject, 240);
       const text = sanitizeStr(body.text, 50000);
 
-      if (!['auto', 'resend', 'brevo'].includes(requestedProvider)) {
+      if (!['auto', 'resend', 'brevo', 'cloudflare'].includes(requestedProvider)) {
         res.status(400).json({ ok: false, error: 'Unsupported mail provider selection.' });
         return;
       }
@@ -319,6 +321,38 @@ async function createServer() {
         error: err instanceof Error ? err.message : 'Unable to submit enquiry.',
       });
     }
+  });
+
+  // 2c. Brevo Outbound Transactional Webhook receiver
+  app.post('/api/webhooks/brevo', (req: Request, res: Response) => {
+    const expectedSecret = process.env.BREVO_WEBHOOK_SECRET?.trim() || '';
+    if (expectedSecret) {
+      const authHeader = sanitizeStr(req.header('authorization') || '', 256).replace(/^Bearer\s+/i, '').trim();
+      const provided =
+        sanitizeStr(req.header('x-brevo-secret') || req.header('x-webhook-secret') || '', 256) ||
+        authHeader ||
+        sanitizeStr(typeof req.query.secret === 'string' ? req.query.secret : '', 256);
+      if (!provided || !timingSafeMatch(expectedSecret, provided)) {
+        res.status(401).json({ ok: false, error: 'Invalid Brevo webhook secret.' });
+        return;
+      }
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const event = sanitizeStr(body.event || 'unknown', 40);
+    const email = sanitizeStr(body.email || '', 254);
+    const subject = sanitizeStr(body.subject || '', 240);
+    const messageId = sanitizeStr(body['message-id'] || body.messageId || '', 200);
+
+    res.json({
+      ok: true,
+      received: true,
+      event,
+      email,
+      subject,
+      messageId,
+      receivedAt: new Date().toISOString(),
+    });
   });
 
   // 3. Inbound Cloudflare Email Routing Worker Webhook

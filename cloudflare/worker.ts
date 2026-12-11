@@ -2,13 +2,26 @@ interface AssetFetcher {
   fetch(input: Request | string): Promise<Response>;
 }
 
+interface EmailBinding {
+  send(message: {
+    from: string | { email: string; name?: string };
+    to: string | string[];
+    subject: string;
+    text?: string;
+    html?: string;
+  }): Promise<void>;
+}
+
 interface Env {
   ASSETS: AssetFetcher;
+  EMAIL?: EmailBinding;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   BREVO_API_KEY?: string;
   BREVO_FROM_EMAIL?: string;
+  CLOUDFLARE_FROM_EMAIL?: string;
   INBOUND_WEBHOOK_SECRET?: string;
+  BREVO_WEBHOOK_SECRET?: string;
   APP_URL?: string;
   VITE_FIREBASE_API_KEY?: string;
   VITE_FIREBASE_AUTH_DOMAIN?: string;
@@ -43,7 +56,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
     const subject = sanitizeStr(body.subject, 240);
     const text = sanitizeStr(body.text, 50000);
 
-    if (!['auto', 'resend', 'brevo'].includes(requestedProvider)) {
+    if (!['auto', 'resend', 'brevo', 'cloudflare'].includes(requestedProvider)) {
       return Response.json({ ok: false, error: 'Unsupported mail provider selection.' }, { status: 400 });
     }
     if (!EMAIL_RE.test(to) || !EMAIL_RE.test(fromEmail)) {
@@ -58,13 +71,16 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
 
     const resendKey = env.RESEND_API_KEY?.trim() || '';
     const brevoKey = env.BREVO_API_KEY?.trim() || '';
+    const hasCloudflareEmail = Boolean(env.EMAIL);
 
-    let chosen: 'resend' | 'brevo' | 'local_sandbox' = 'local_sandbox';
+    let chosen: 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox' = 'local_sandbox';
     if (requestedProvider === 'resend' && resendKey) chosen = 'resend';
     else if (requestedProvider === 'brevo' && brevoKey) chosen = 'brevo';
+    else if (requestedProvider === 'cloudflare' && hasCloudflareEmail) chosen = 'cloudflare';
     else if (requestedProvider === 'auto') {
       if (resendKey) chosen = 'resend';
       else if (brevoKey) chosen = 'brevo';
+      else if (hasCloudflareEmail) chosen = 'cloudflare';
     }
 
     if (chosen === 'resend') {
@@ -170,11 +186,61 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
       });
     }
 
+    if (chosen === 'cloudflare' && env.EMAIL) {
+      const effectiveFromEmail = env.CLOUDFLARE_FROM_EMAIL?.trim() || fromEmail;
+      const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+      const attachmentText = rawAttachments
+        .filter((item): item is { filename: string; contentText: string } =>
+          Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
+        )
+        .map((item) => `\n\n--- Attachment: ${sanitizeStr(item.filename, 160)} ---\n${sanitizeStr(item.contentText, 20000)}`)
+        .join('');
+
+      try {
+        await env.EMAIL.send({
+          from: effectiveFromEmail,
+          to,
+          subject,
+          text: `${text || ' '}${attachmentText}`,
+        });
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          providerUsed: 'cloudflare',
+          detail: `Dispatched live via Cloudflare Email Sending (${effectiveFromEmail}) to ${to}.`,
+        });
+      } catch (cfErr) {
+        const code =
+          typeof cfErr === 'object' && cfErr !== null && 'code' in cfErr
+            ? String((cfErr as { code?: unknown }).code)
+            : '';
+        if (code === 'E_RECIPIENT_PLAN_RESTRICTED') {
+          return Response.json(
+            {
+              ok: false,
+              providerUsed: 'cloudflare',
+              error:
+                'Cloudflare Workers Free Email Sending only sends to verified destination addresses. Verify the recipient in Cloudflare Email Routing or select Brevo/Resend.',
+            },
+            { status: 403 }
+          );
+        }
+        return Response.json(
+          {
+            ok: false,
+            providerUsed: 'cloudflare',
+            error: cfErr instanceof Error ? cfErr.message : 'Cloudflare Email Sending failed.',
+          },
+          { status: 502 }
+        );
+      }
+    }
+
     return Response.json({
       ok: true,
       mode: 'sandbox',
       providerUsed: 'local_sandbox',
-      detail: 'No Resend or Brevo API key configured in Cloudflare Secrets; saved in Sent folder.',
+      detail: 'No live relay configured yet; saved in Sent folder (sandbox mode).',
     });
   } catch (err) {
     return Response.json(
@@ -205,6 +271,39 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
     acceptedAt: new Date().toISOString(),
     fromEmail,
     toEmail,
+  });
+}
+
+async function handleBrevoWebhook(request: Request, env: Env): Promise<Response> {
+  const expected = env.BREVO_WEBHOOK_SECRET?.trim() || '';
+  if (expected) {
+    const url = new URL(request.url);
+    const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim() || '';
+    const provided =
+      request.headers.get('x-brevo-secret')?.trim() ||
+      request.headers.get('x-webhook-secret')?.trim() ||
+      bearer ||
+      url.searchParams.get('secret')?.trim() ||
+      '';
+    if (provided !== expected) {
+      return Response.json({ ok: false, error: 'Invalid Brevo webhook secret.' }, { status: 401 });
+    }
+  }
+
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const event = sanitizeStr(body.event || 'unknown', 40);
+  const email = sanitizeStr(body.email || '', 254);
+  const subject = sanitizeStr(body.subject || '', 240);
+  const messageId = sanitizeStr(body['message-id'] || body.messageId || '', 200);
+
+  return Response.json({
+    ok: true,
+    received: true,
+    event,
+    email,
+    subject,
+    messageId,
+    receivedAt: new Date().toISOString(),
   });
 }
 
@@ -344,7 +443,9 @@ export default {
       return Response.json({
         resendConfigured: Boolean(env.RESEND_API_KEY?.trim()),
         brevoConfigured: Boolean(env.BREVO_API_KEY?.trim()),
+        cloudflareEmailConfigured: Boolean(env.EMAIL),
         inboundWebhookConfigured: Boolean(env.INBOUND_WEBHOOK_SECRET?.trim()),
+        brevoWebhookConfigured: Boolean(env.BREVO_WEBHOOK_SECRET?.trim()),
         appUrl: env.APP_URL || '',
       });
     }
@@ -355,6 +456,10 @@ export default {
 
     if (url.pathname === '/api/enquiry' && request.method === 'POST') {
       return handleEnquiry(request, env);
+    }
+
+    if (url.pathname === '/api/webhooks/brevo' && request.method === 'POST') {
+      return handleBrevoWebhook(request, env);
     }
 
     if (url.pathname === '/api/webhooks/inbound-email' && request.method === 'POST') {

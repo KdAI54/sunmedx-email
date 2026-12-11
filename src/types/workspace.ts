@@ -2,12 +2,13 @@ export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'admin';
 
 export type MailFolder = 'inbox' | 'starred' | 'sent' | 'drafts' | 'archive' | 'trash';
 
-export type OutboundProvider = 'auto' | 'resend' | 'brevo';
+export type OutboundProvider = 'auto' | 'resend' | 'brevo' | 'cloudflare';
 
 export type DeliveryStatus =
   | 'received'
   | 'sent_resend'
   | 'sent_brevo'
+  | 'sent_cloudflare'
   | 'sent_local'
   | 'draft'
   | 'failed';
@@ -60,7 +61,7 @@ export interface MailMessage {
 export interface DeliveryLog {
   id: string;
   ownerUid: string;
-  provider: 'resend' | 'brevo' | 'cloudflare_inbound' | 'local_sandbox';
+  provider: 'resend' | 'brevo' | 'cloudflare' | 'cloudflare_inbound' | 'brevo_webhook' | 'local_sandbox';
   direction: 'outbound' | 'inbound';
   recipient: string;
   subject: string;
@@ -167,7 +168,9 @@ export interface AdminUser {
 export interface MailServerStatus {
   resendConfigured: boolean;
   brevoConfigured: boolean;
+  cloudflareEmailConfigured?: boolean;
   inboundWebhookConfigured: boolean;
+  brevoWebhookConfigured?: boolean;
   appUrl: string;
 }
 

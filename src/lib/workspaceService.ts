@@ -737,7 +737,7 @@ export async function dispatchMailViaApi(params: {
 }): Promise<{
   ok: boolean;
   mode?: 'live' | 'sandbox';
-  providerUsed?: 'resend' | 'brevo' | 'local_sandbox';
+  providerUsed?: 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox';
   detail?: string;
   error?: string;
 }> {
@@ -749,7 +749,7 @@ export async function dispatchMailViaApi(params: {
   return (await res.json()) as {
     ok: boolean;
     mode?: 'live' | 'sandbox';
-    providerUsed?: 'resend' | 'brevo' | 'local_sandbox';
+    providerUsed?: 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox';
     detail?: string;
     error?: string;
   };

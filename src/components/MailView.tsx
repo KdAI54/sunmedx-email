@@ -36,6 +36,7 @@ const DELIVERY_LABELS: Record<MailMessage['deliveryStatus'], string> = {
   received: 'Inbound',
   sent_resend: 'Sent via Resend',
   sent_brevo: 'Sent via Brevo',
+  sent_cloudflare: 'Sent via Cloudflare',
   sent_local: 'Sent (Sandbox)',
   draft: 'Draft',
   failed: 'Delivery Failed',

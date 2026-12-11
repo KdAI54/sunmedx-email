@@ -164,7 +164,12 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
       if (!dispatchResult.ok) {
         await recordDeliveryLog(profile.uid, {
-          provider: provider === 'brevo' ? 'brevo' : 'resend',
+          provider:
+            provider === 'brevo'
+              ? 'brevo'
+              : provider === 'cloudflare'
+              ? 'cloudflare'
+              : 'resend',
           direction: 'outbound',
           recipient: cleanTo,
           subject: cleanSubject,
@@ -181,6 +186,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           ? 'sent_resend'
           : dispatchResult.providerUsed === 'brevo'
           ? 'sent_brevo'
+          : dispatchResult.providerUsed === 'cloudflare'
+          ? 'sent_cloudflare'
           : 'sent_local';
 
       const attachmentNames = attachedFiles.map((f) => f.name);
@@ -228,7 +235,13 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       onNotify(
         'success',
         dispatchResult.mode === 'live'
-          ? `Sent via ${dispatchResult.providerUsed === 'brevo' ? 'Brevo' : 'Resend'} to ${cleanTo}`
+          ? `Sent via ${
+              dispatchResult.providerUsed === 'brevo'
+                ? 'Brevo'
+                : dispatchResult.providerUsed === 'cloudflare'
+                ? 'Cloudflare Email'
+                : 'Resend'
+            } to ${cleanTo}`
           : `Saved to Sent (${dispatchResult.detail || 'sandbox mode'})`
       );
       onClose();
@@ -287,13 +300,24 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#211D70]"
               >
                 <option value="auto">
-                  Auto ({serverStatus.resendConfigured ? 'Resend' : serverStatus.brevoConfigured ? 'Brevo' : 'Sandbox'})
-                </option>
-                <option value="resend">
-                  Resend {serverStatus.resendConfigured ? '(Key Ready)' : '(Sandbox)'}
+                  Auto (
+                  {serverStatus.resendConfigured
+                    ? 'Resend'
+                    : serverStatus.brevoConfigured
+                    ? 'Brevo'
+                    : serverStatus.cloudflareEmailConfigured
+                    ? 'Cloudflare'
+                    : 'Sandbox'}
+                  )
                 </option>
                 <option value="brevo">
                   Brevo {serverStatus.brevoConfigured ? '(Key Ready)' : '(Sandbox)'}
+                </option>
+                <option value="cloudflare">
+                  Cloudflare Email {serverStatus.cloudflareEmailConfigured ? '(Binding Ready)' : '(Workers Only)'}
+                </option>
+                <option value="resend">
+                  Resend {serverStatus.resendConfigured ? '(Key Ready)' : '(Sandbox)'}
                 </option>
               </select>
             </div>

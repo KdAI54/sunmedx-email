@@ -207,7 +207,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       });
       if (!result.ok) {
         await recordDeliveryLog(profile.uid, {
-          provider: preferredProvider === 'brevo' ? 'brevo' : 'resend',
+          provider:
+            preferredProvider === 'brevo'
+              ? 'brevo'
+              : preferredProvider === 'cloudflare'
+              ? 'cloudflare'
+              : 'resend',
           direction: 'outbound',
           recipient: testRecipient.trim(),
           subject: 'Sunmedx Relay Verification',
@@ -374,26 +379,35 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               Outbound Relay & Sender Identity
             </h2>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {(
                 [
                   {
                     id: 'auto' as const,
                     title: 'Auto Select',
-                    desc: 'Uses Resend if configured, otherwise Brevo, else Sandbox.',
-                    ready: serverStatus.resendConfigured || serverStatus.brevoConfigured,
-                  },
-                  {
-                    id: 'resend' as const,
-                    title: 'Resend API',
-                    desc: 'RESEND_API_KEY server secret.',
-                    ready: serverStatus.resendConfigured,
+                    desc: 'Resend -> Brevo -> Cloudflare Email -> Sandbox.',
+                    ready:
+                      serverStatus.resendConfigured ||
+                      serverStatus.brevoConfigured ||
+                      Boolean(serverStatus.cloudflareEmailConfigured),
                   },
                   {
                     id: 'brevo' as const,
                     title: 'Brevo API',
-                    desc: 'BREVO_API_KEY server secret.',
+                    desc: 'BREVO_API_KEY secret.',
                     ready: serverStatus.brevoConfigured,
+                  },
+                  {
+                    id: 'cloudflare' as const,
+                    title: 'Cloudflare Email',
+                    desc: 'Workers EMAIL binding (mail.sunmedx.sbs).',
+                    ready: Boolean(serverStatus.cloudflareEmailConfigured),
+                  },
+                  {
+                    id: 'resend' as const,
+                    title: 'Resend API',
+                    desc: 'RESEND_API_KEY secret.',
+                    ready: serverStatus.resendConfigured,
                   },
                 ]
               ).map((opt) => (
@@ -403,7 +417,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   onClick={() => setPreferredProvider(opt.id)}
                   className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
                     preferredProvider === opt.id
-                      ? 'border-teal-600 bg-teal-50/70'
+                      ? 'border-[#211D70] bg-slate-50'
                       : 'border-slate-200 hover:bg-slate-50'
                   }`}
                 >
@@ -414,7 +428,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         opt.ready ? 'text-green-700' : 'text-amber-700'
                       }`}
                     >
-                      {opt.ready ? 'Live Key' : 'Sandbox'}
+                      {opt.ready ? 'Ready' : 'Pending'}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">{opt.desc}</p>
@@ -486,15 +500,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
             <div className="space-y-2 text-xs border-b border-slate-200 pb-4">
               <div className="flex items-center justify-between">
+                <span className="text-slate-600">BREVO_API_KEY</span>
+                <span className={serverStatus.brevoConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                  {serverStatus.brevoConfigured ? 'Configured' : 'Not Set (Sandbox)'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Cloudflare EMAIL Binding</span>
+                <span className={serverStatus.cloudflareEmailConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                  {serverStatus.cloudflareEmailConfigured ? 'Active on Worker' : 'Local Dev Only'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
                 <span className="text-slate-600">RESEND_API_KEY</span>
                 <span className={serverStatus.resendConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
                   {serverStatus.resendConfigured ? 'Configured' : 'Not Set (Sandbox)'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-slate-600">BREVO_API_KEY</span>
-                <span className={serverStatus.brevoConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
-                  {serverStatus.brevoConfigured ? 'Configured' : 'Not Set (Sandbox)'}
+                <span className="text-slate-600">BREVO_WEBHOOK_SECRET</span>
+                <span className={serverStatus.brevoWebhookConfigured ? 'text-green-700 font-medium' : 'text-slate-500'}>
+                  {serverStatus.brevoWebhookConfigured ? 'Protected' : 'Optional / Open'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -503,6 +529,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   {serverStatus.inboundWebhookConfigured ? 'Protected' : 'Open (Dev Mode)'}
                 </span>
               </div>
+            </div>
+
+            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2 text-[11px]">
+              <div className="min-w-0">
+                <div className="font-medium text-slate-700">Brevo Outbound Webhook URL</div>
+                <div className="font-mono text-slate-500 truncate">
+                  {window.location.origin}/api/webhooks/brevo
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText('brevoHook', `${window.location.origin}/api/webhooks/brevo`)}
+                className="p-1.5 text-slate-500 hover:text-[#211D70] shrink-0 cursor-pointer"
+                title="Copy Brevo Webhook URL"
+              >
+                {copiedId === 'brevoHook' ? <Check className="w-3.5 h-3.5 text-green-700" /> : <Copy className="w-3.5 h-3.5" />}
+              </button>
             </div>
 
             <div className="space-y-2">

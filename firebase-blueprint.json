@@ -120,7 +120,7 @@
         },
         "preferredProvider": {
           "type": "string",
-          "enum": ["auto", "resend", "brevo"],
+          "enum": ["auto", "resend", "brevo", "cloudflare"],
           "maxLength": 16
         },
         "cfRoutingEnabled": {
@@ -205,7 +205,7 @@
         },
         "deliveryStatus": {
           "type": "string",
-          "enum": ["received", "sent_resend", "sent_brevo", "sent_local", "draft", "failed"],
+          "enum": ["received", "sent_resend", "sent_brevo", "sent_cloudflare", "sent_local", "draft", "failed"],
           "maxLength": 24
         },
         "attachmentNames": {
@@ -240,7 +240,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["resend", "brevo", "cloudflare_inbound", "local_sandbox"],
+          "enum": ["resend", "brevo", "cloudflare", "cloudflare_inbound", "brevo_webhook", "local_sandbox"],
           "maxLength": 24
         },
         "direction": {
