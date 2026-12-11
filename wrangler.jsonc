@@ -18,9 +18,12 @@
  
   
   // ...
+  {
+  // ...
   "vars": {
     "APP_URL": "https://mail.sunmedx.sbs",
     "CLOUDFLARE_FROM_EMAIL": "info@mail.sunmedx.sbs",
+    "INBOUND_FORWARD_EMAI": "gml87518@gmail.com",
     "VITE_FIREBASE_APP_ID": "1:863819771392:web:a73cb56832f4ffb2c0b2e5",
     "VITE_FIREBASE_AUTH_DOMAIN": "gen-lang-client-0652346751.firebaseapp.com",
     "VITE_FIREBASE_FIRESTORE_DATABASE_ID": "ai-studio-596792ee-4fce-470f-9dfa-db03e2b84beb",
@@ -28,6 +31,8 @@
     "VITE_FIREBASE_PROJECT_ID": "gen-lang-client-0652346751",
     "VITE_FIREBASE_STORAGE_BUCKET": "gen-lang-client-0652346751.firebasestorage.app"
   },
+  // ...
+}
   // ...
 }
   
