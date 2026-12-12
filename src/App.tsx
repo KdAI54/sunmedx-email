@@ -64,6 +64,7 @@ import {
   fetchServerBillingEntitlement,
   isBootstrapAdminEmail,
   recordDeliveryLog,
+  syncMailboxRouteToWorker,
   syncUserRoutesToWorker,
 } from './lib/workspaceService';
 import type {
@@ -123,6 +124,9 @@ function SunmedxWorkspace() {
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [mailboxRoutes, setMailboxRoutes] = useState<MailboxRoute[]>([]);
   const [mailboxRoutesLoaded, setMailboxRoutesLoaded] = useState(false);
+  const [syncedRouteEmails, setSyncedRouteEmails] = useState<string[]>([]);
+  const [routeSyncStatus, setRouteSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [routeSyncError, setRouteSyncError] = useState<string | null>(null);
   const [enquiries, setEnquiries] = useState<DomainEnquiry[]>([]);
   const [firestoreSubscription, setFirestoreSubscription] = useState<WorkspaceSubscription | null>(null);
   const [serverBilling, setServerBilling] = useState<WorkspaceSubscription | null>(null);
@@ -218,6 +222,10 @@ function SunmedxWorkspace() {
     }
     try {
       setNeedsEmailVerification(!targetUser.emailVerified);
+      if (forceReload && targetUser.emailVerified) {
+        autoClaimedRouteUidRef.current = '';
+        syncedRouteSigRef.current = '';
+      }
       const prof = await ensureWorkspaceProfile(targetUser);
       setProfile(prof);
     } catch (err) {
@@ -474,20 +482,93 @@ function SunmedxWorkspace() {
         ownerEmail: profile.email,
         assignedBy: profile.email,
         isCustomDomain: false,
-      }).catch(() => {
-        // Non-fatal if alias already claimed by another user
-      });
+      })
+        .then((claimed) => {
+          if (claimed.workerSyncOk === false) {
+            setRouteSyncStatus('error');
+            setRouteSyncError(claimed.workerSyncError || 'Worker route sync failed.');
+            notify(
+              'error',
+              claimed.workerSyncError || `Claimed ${defaultAddr}, but edge route sync failed.`
+            );
+          } else {
+            setSyncedRouteEmails((prev) =>
+              prev.includes(claimed.email.toLowerCase()) ? prev : [...prev, claimed.email.toLowerCase()]
+            );
+          }
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Unable to register private mailbox route.';
+          if (!msg.includes('already assigned')) {
+            autoClaimedRouteUidRef.current = '';
+          }
+          setRouteSyncStatus('error');
+          setRouteSyncError(msg);
+          notify('error', msg);
+        });
     }
-  }, [firebaseReady, authReady, uid, profile, user?.emailVerified, mailboxRoutesLoaded, mailboxRoutes]);
+  }, [firebaseReady, authReady, uid, profile, user?.emailVerified, mailboxRoutesLoaded, mailboxRoutes, notify]);
 
   useEffect(() => {
     if (!firebaseReady || !authReady || !uid || !mailboxRoutesLoaded) return;
     const ownedActive = mailboxRoutes.filter((r) => r.ownerUid === uid && r.status === 'active');
     const sig = ownedActive.map((r) => r.email).sort().join(',');
-    if (!sig || syncedRouteSigRef.current === sig) return;
-    syncedRouteSigRef.current = sig;
-    void syncUserRoutesToWorker(ownedActive);
+    if (!sig) {
+      syncedRouteSigRef.current = '';
+      setSyncedRouteEmails([]);
+      setRouteSyncStatus('idle');
+      setRouteSyncError(null);
+      return;
+    }
+    if (syncedRouteSigRef.current === sig) return;
+    let cancelled = false;
+    setRouteSyncStatus('syncing');
+    setRouteSyncError(null);
+    void syncUserRoutesToWorker(ownedActive).then((res) => {
+      if (cancelled) return;
+      setSyncedRouteEmails(res.syncedEmails);
+      if (res.ok) {
+        syncedRouteSigRef.current = sig;
+        setRouteSyncStatus('synced');
+        setRouteSyncError(null);
+      } else {
+        setRouteSyncStatus('error');
+        setRouteSyncError(res.error || 'Worker edge route sync failed.');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [firebaseReady, authReady, uid, mailboxRoutesLoaded, mailboxRoutes]);
+
+  const resyncMailboxRoute = useCallback(
+    async (targetRoute: MailboxRoute) => {
+      setRouteSyncStatus('syncing');
+      setRouteSyncError(null);
+      const res = await syncMailboxRouteToWorker({
+        action: targetRoute.status === 'active' ? 'register' : 'remove',
+        email: targetRoute.email,
+        ownerUid: targetRoute.ownerUid,
+        isCustomDomain: targetRoute.isCustomDomain,
+      });
+      const normalized = targetRoute.email.toLowerCase();
+      if (res.ok) {
+        setSyncedRouteEmails((prev) => {
+          if (targetRoute.status === 'active') {
+            return prev.includes(normalized) ? prev : [...prev, normalized];
+          }
+          return prev.filter((e) => e !== normalized);
+        });
+        setRouteSyncStatus('synced');
+        notify('success', `Worker route synced for ${targetRoute.email}.`);
+      } else {
+        setRouteSyncStatus('error');
+        setRouteSyncError(res.error || 'Worker route sync failed.');
+        notify('error', res.error || `Unable to sync route for ${targetRoute.email}.`);
+      }
+    },
+    [notify]
+  );
 
   useEffect(() => {
     if (!firebaseReady || !authReady || !uid || !profileReady) return;
@@ -575,10 +656,16 @@ function SunmedxWorkspace() {
       if (syncInFlightRef.current) return;
       syncInFlightRef.current = true;
       try {
-        const token = await auth.currentUser.getIdToken();
-        const res = await fetch('/api/webhooks/inbound-events', {
+        let token = await auth.currentUser.getIdToken();
+        let res = await fetch('/api/webhooks/inbound-events', {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (res.status === 401) {
+          token = await auth.currentUser.getIdToken(true);
+          res = await fetch('/api/webhooks/inbound-events', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        }
         if (!res.ok) {
           if (!silent) {
             notify('error', 'Unable to check inbound mail queue.');
@@ -1076,10 +1163,14 @@ function SunmedxWorkspace() {
               subscription={effectiveSubscription}
               billingStatus={billingStatus}
               mailboxRoutes={userOwnedRoutes}
+              syncedRouteEmails={syncedRouteEmails}
+              routeSyncStatus={routeSyncStatus}
+              routeSyncError={routeSyncError}
               domains={domains}
               driveFiles={driveFiles}
               enquiries={enquiries}
               onRefreshBilling={refreshBilling}
+              onResyncRoute={resyncMailboxRoute}
               onOpenAdminDomains={() => setSection('admin')}
               onNotify={notify}
             />

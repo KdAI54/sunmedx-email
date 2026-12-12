@@ -385,7 +385,10 @@ service cloud.firestore {
 
     // Per-recipient mailbox ownership registry
     match /mailboxRoutes/{routeId} {
-      allow get: if isValidId(routeId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow get: if isValidId(routeId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource == null || existing().ownerUid == request.auth.uid))
+      );
       allow list: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
       allow create: if isSignedIn() && isValidId(routeId) &&
         isValidMailboxRoute(incoming()) &&
@@ -595,7 +598,7 @@ service cloud.firestore {
 
     // Public Booking Profiles (PII-free)
     match /bookingProfiles/{slug} {
-      allow get: if isValidSlug(slug) && (existing().isActive == true || isOwner(existing().ownerUid));
+      allow get: if isValidSlug(slug) && (resource == null || existing().isActive == true || isOwner(existing().ownerUid));
       allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
       allow create: if isSignedIn() && isValidSlug(slug) &&
         isValidBookingProfile(incoming(), slug) &&
@@ -674,7 +677,7 @@ service cloud.firestore {
     // Explicitly shared Drive files (public read only by exact active slug; list only by owner)
     match /publicShares/{shareSlug} {
       allow get: if isValidShareSlug(shareSlug) &&
-        (existing().isActive == true || isOwner(existing().ownerUid));
+        (resource == null || existing().isActive == true || isOwner(existing().ownerUid));
       allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
       allow create: if isSignedIn() &&
         isValidPublicShare(incoming(), shareSlug) &&

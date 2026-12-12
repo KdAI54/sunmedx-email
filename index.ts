@@ -509,6 +509,28 @@ export class InboundInboxDO extends DurableObject<Env> {
     };
   }
 
+  async lookupRoutesBatch(
+    emails: string[]
+  ): Promise<Record<string, { ownerUid: string; isCustomDomain: boolean }>> {
+    const result: Record<string, { ownerUid: string; isCustomDomain: boolean }> = {};
+    const seen = new Set<string>();
+    for (const raw of emails) {
+      const normalized = normalizeEmailAddress(raw);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      const rows = this.ctx.storage.sql
+        .exec('SELECT owner_uid, is_custom_domain FROM route_registry WHERE email = ? LIMIT 1', normalized)
+        .toArray();
+      if (rows.length) {
+        result[normalized] = {
+          ownerUid: String(rows[0].owner_uid || ''),
+          isCustomDomain: Number(rows[0].is_custom_domain || 0) === 1,
+        };
+      }
+    }
+    return result;
+  }
+
   async upsertBilling(record: BillingRecord): Promise<void> {
     this.ctx.storage.sql.exec(
       `INSERT OR REPLACE INTO billing_ledger (
@@ -1139,6 +1161,35 @@ function getRazorpayBasicAuth(env: Env): string | null {
   return btoa(`${keyId}:${keySecret}`);
 }
 
+async function migratePrimaryInboundRoutes(env: Env): Promise<void> {
+  const primary = getInboundStub(env);
+  const registry = getRegistryStub(env);
+  if (!primary || !registry) return;
+
+  const primaryEvents = await primary.listEvents();
+  if (!primaryEvents.length) return;
+
+  const recipients = primaryEvents.map((ev) => normalizeEmailAddress(ev.toEmail)).filter(Boolean);
+  if (!recipients.length) return;
+
+  const routeMap = await registry.lookupRoutesBatch(recipients);
+  const migratedIds: string[] = [];
+
+  for (const ev of primaryEvents) {
+    const toNorm = normalizeEmailAddress(ev.toEmail);
+    const match = routeMap[toNorm];
+    if (!match) continue;
+    const targetStub = getMailboxStub(env, toNorm);
+    if (!targetStub) continue;
+    await targetStub.enqueueEmail(ev);
+    migratedIds.push(ev.id);
+  }
+
+  if (migratedIds.length > 0) {
+    await primary.ackEvents(migratedIds);
+  }
+}
+
 async function resolveInboundPartitionsForCaller(
   env: Env,
   authCheck: { uid: string; email: string; emailVerified: boolean; rawToken: string }
@@ -1161,6 +1212,9 @@ async function resolveInboundPartitionsForCaller(
       if (stub) stubs.push(stub);
     }
   }
+
+  // Retroactively move any queued catch-all messages for registered routes into their private partitions
+  await migratePrimaryInboundRoutes(env);
 
   // Verified Super Admins also drain the unclaimed catch-all / admin alert queue
   if (isAdmin && !seenKeys.has('catchall')) {
@@ -1703,6 +1757,7 @@ export default {
             ? body.ownerUid.trim()
             : authCheck.uid;
           await registry.setRoute(email, targetOwnerUid, Boolean(body.isCustomDomain));
+          await migratePrimaryInboundRoutes(env);
         }
       }
       return Response.json({ ok: true });
@@ -1809,8 +1864,17 @@ export default {
         return Response.json({ events: [] });
       }
       const lists = await Promise.all(stubs.map((s) => s.listEvents()));
-      const merged = lists
-        .flat()
+      const registry = getRegistryStub(env);
+      const rawMerged = lists.flat();
+      const routeMap =
+        registry && rawMerged.length
+          ? await registry.lookupRoutesBatch(rawMerged.map((ev) => normalizeEmailAddress(ev.toEmail)))
+          : {};
+      const merged = rawMerged
+        .filter((ev) => {
+          const match = routeMap[normalizeEmailAddress(ev.toEmail)];
+          return !match || match.ownerUid === authCheck.uid;
+        })
         .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
         .slice(0, 60);
       return Response.json({ events: merged });

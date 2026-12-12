@@ -37,10 +37,14 @@ interface BillingViewProps {
   subscription: WorkspaceSubscription;
   billingStatus: BillingServerStatus;
   mailboxRoutes: MailboxRoute[];
+  syncedRouteEmails: string[];
+  routeSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  routeSyncError: string | null;
   domains: DomainConfig[];
   driveFiles: DriveFile[];
   enquiries: DomainEnquiry[];
   onRefreshBilling: () => Promise<void>;
+  onResyncRoute: (route: MailboxRoute) => Promise<void>;
   onOpenAdminDomains: () => void;
   onNotify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }
@@ -60,15 +64,20 @@ export const BillingView: React.FC<BillingViewProps> = ({
   subscription,
   billingStatus,
   mailboxRoutes,
+  syncedRouteEmails,
+  routeSyncStatus,
+  routeSyncError,
   domains,
   driveFiles,
   enquiries,
   onRefreshBilling,
+  onResyncRoute,
   onOpenAdminDomains,
   onNotify,
 }) => {
   const [newPrefix, setNewPrefix] = useState('');
   const [claimingRoute, setClaimingRoute] = useState(false);
+  const [resyncingRouteId, setResyncingRouteId] = useState<string | null>(null);
   const [upgradingTier, setUpgradingTier] = useState<PlanTier | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sandboxNotice, setSandboxNotice] = useState<string | null>(null);
@@ -115,7 +124,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
     setClaimingRoute(true);
     try {
       const fullEmail = `${cleanLocal}@mail.sunmedx.sbs`;
-      await claimSharedMailboxRoute({
+      const claimed = await claimSharedMailboxRoute({
         email: fullEmail,
         ownerUid: profile.uid,
         ownerEmail: profile.email,
@@ -123,11 +132,28 @@ export const BillingView: React.FC<BillingViewProps> = ({
         isCustomDomain: false,
       });
       setNewPrefix('');
-      onNotify('success', `Claimed ${fullEmail}. Inbound mail to this address now routes to your inbox.`);
+      if (claimed.workerSyncOk === false) {
+        onNotify(
+          'error',
+          claimed.workerSyncError ||
+            `Claimed ${fullEmail} in database, but Worker edge sync failed. Click Re-sync Worker Route below.`
+        );
+      } else {
+        onNotify('success', `Claimed ${fullEmail}. Inbound mail to this address now routes to your inbox.`);
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to claim mailbox address.');
     } finally {
       setClaimingRoute(false);
+    }
+  };
+
+  const handleResyncSingle = async (route: MailboxRoute) => {
+    setResyncingRouteId(route.id);
+    try {
+      await onResyncRoute(route);
+    } finally {
+      setResyncingRouteId(null);
     }
   };
 
@@ -396,67 +422,106 @@ export const BillingView: React.FC<BillingViewProps> = ({
           )}
         </form>
 
+        {routeSyncError && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+            Edge route sync warning: {routeSyncError}
+          </div>
+        )}
+
         {mailboxRoutes.length === 0 ? (
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500">
             No mailbox routes registered yet. Claim your primary <code className="font-mono">@mail.sunmedx.sbs</code> address above.
           </div>
         ) : (
           <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
-            {mailboxRoutes.map((route) => (
-              <div
-                key={route.id}
-                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs bg-white hover:bg-slate-50"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="font-mono font-medium text-slate-900 truncate">{route.email}</span>
-                  <span className="text-[11px] text-slate-500">
-                    {route.isCustomDomain ? 'Custom Domain' : 'Shared Domain'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`font-medium ${
-                      route.status === 'active' ? 'text-teal-700' : 'text-amber-700'
-                    }`}
-                  >
-                    {route.status === 'active' ? 'Active' : 'Suspended'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void toggleMailboxRouteStatus(
-                        route,
-                        route.status === 'active' ? 'suspended' : 'active'
-                      )
-                    }
-                    className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 cursor-pointer"
-                  >
-                    {route.status === 'active' ? (
-                      <>
-                        <PauseCircle className="w-3.5 h-3.5" />
-                        <span>Pause</span>
-                      </>
-                    ) : (
-                      <>
-                        <PlayCircle className="w-3.5 h-3.5" />
-                        <span>Activate</span>
-                      </>
-                    )}
-                  </button>
-                  {mailboxRoutes.length > 1 && (
+            {mailboxRoutes.map((route) => {
+              const isSynced =
+                route.status === 'active' && syncedRouteEmails.includes(route.email.toLowerCase());
+              const isSyncingRow = resyncingRouteId === route.id || (routeSyncStatus === 'syncing' && !isSynced);
+              return (
+                <div
+                  key={route.id}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs bg-white hover:bg-slate-50"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="font-mono font-medium text-slate-900 truncate">{route.email}</span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                      {route.isCustomDomain ? 'Custom Domain' : 'Shared Domain'}
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span
+                      className={`text-[11px] font-medium whitespace-nowrap ${
+                        route.status !== 'active'
+                          ? 'text-slate-400'
+                          : isSynced
+                          ? 'text-teal-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      {route.status !== 'active'
+                        ? 'Routing Paused'
+                        : isSynced
+                        ? 'Worker Route Synced'
+                        : isSyncingRow
+                        ? 'Syncing Route...'
+                        : 'Sync Needed'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
                     <button
                       type="button"
-                      onClick={() => void deleteMailboxRoute(route)}
-                      aria-label={`Remove ${route.email}`}
-                      className="text-red-600 hover:text-red-700 cursor-pointer"
+                      disabled={resyncingRouteId === route.id}
+                      onClick={() => void handleResyncSingle(route)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#211D70] bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <RefreshCw className={`w-3 h-3 ${resyncingRouteId === route.id ? 'animate-spin' : ''}`} />
+                      <span>{resyncingRouteId === route.id ? 'Syncing...' : 'Re-sync Worker Route'}</span>
                     </button>
-                  )}
+                    <span
+                      className={`font-medium whitespace-nowrap ${
+                        route.status === 'active' ? 'text-teal-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {route.status === 'active' ? 'Active' : 'Suspended'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void toggleMailboxRouteStatus(
+                          route,
+                          route.status === 'active' ? 'suspended' : 'active'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {route.status === 'active' ? (
+                        <>
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          <span>Pause</span>
+                        </>
+                      ) : (
+                        <>
+                          <PlayCircle className="w-3.5 h-3.5" />
+                          <span>Activate</span>
+                        </>
+                      )}
+                    </button>
+                    {mailboxRoutes.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => void deleteMailboxRoute(route)}
+                        aria-label={`Remove ${route.email}`}
+                        className="text-red-600 hover:text-red-700 shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

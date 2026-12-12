@@ -865,13 +865,13 @@ export async function submitWorkspaceEnquiry(params: {
   };
 }
 
-async function getBearerHeaders(withJson = false): Promise<Record<string, string>> {
+async function getBearerHeaders(withJson = false, forceRefresh = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (withJson) {
     headers['Content-Type'] = 'application/json';
   }
   if (auth?.currentUser) {
-    const token = await auth.currentUser.getIdToken();
+    const token = await auth.currentUser.getIdToken(forceRefresh);
     if (token) headers.Authorization = `Bearer ${token}`;
   }
   return headers;
@@ -921,31 +921,69 @@ export async function syncMailboxRouteToWorker(params: {
   email: string;
   ownerUid?: string;
   isCustomDomain?: boolean;
-}): Promise<void> {
-  if (!auth?.currentUser) return;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!auth?.currentUser) {
+    return { ok: false, error: 'Sign in required to sync mailbox route.' };
+  }
   try {
-    const headers = await getBearerHeaders(true);
-    await fetch('/api/mailbox/sync-route', {
+    let headers = await getBearerHeaders(true, false);
+    let res = await fetch('/api/mailbox/sync-route', {
       method: 'POST',
       headers,
       body: JSON.stringify(params),
     });
-  } catch {
-    // Non-blocking: worker also reads Firestore routes on drain
+    if (res.status === 401 || res.status === 403) {
+      headers = await getBearerHeaders(true, true);
+      res = await fetch('/api/mailbox/sync-route', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        error: data.error || `Worker route sync failed (HTTP ${res.status}).`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error syncing mailbox route to Worker.',
+    };
   }
 }
 
-export async function syncUserRoutesToWorker(routes: MailboxRoute[]): Promise<void> {
+export async function syncUserRoutesToWorker(
+  routes: MailboxRoute[]
+): Promise<{ ok: boolean; syncedEmails: string[]; failedEmails: string[]; error?: string }> {
+  const syncedEmails: string[] = [];
+  const failedEmails: string[] = [];
+  let firstError: string | undefined;
   for (const r of routes) {
     if (r.status === 'active') {
-      await syncMailboxRouteToWorker({
+      const res = await syncMailboxRouteToWorker({
         action: 'register',
         email: r.email,
         ownerUid: r.ownerUid,
         isCustomDomain: r.isCustomDomain,
       });
+      if (res.ok) {
+        syncedEmails.push(r.email.toLowerCase());
+      } else {
+        failedEmails.push(r.email.toLowerCase());
+        if (!firstError && res.error) firstError = res.error;
+      }
     }
   }
+  return {
+    ok: failedEmails.length === 0,
+    syncedEmails,
+    failedEmails,
+    error: firstError,
+  };
 }
 
 export async function claimSharedMailboxRoute(params: {
@@ -954,7 +992,7 @@ export async function claimSharedMailboxRoute(params: {
   ownerEmail: string;
   assignedBy: string;
   isCustomDomain?: boolean;
-}): Promise<MailboxRoute> {
+}): Promise<MailboxRoute & { workerSyncOk?: boolean; workerSyncError?: string }> {
   const normalizedEmail = params.email.trim().toLowerCase();
   if (!REGEX.EMAIL.test(normalizedEmail)) {
     throw new Error('Enter a valid email address.');
@@ -970,38 +1008,69 @@ export async function claimSharedMailboxRoute(params: {
   const ref = doc(db, 'mailboxRoutes', routeId);
 
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      const existingData = existing.data() as Omit<MailboxRoute, 'id'>;
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(ref);
+    } catch (readErr) {
+      const code = typeof readErr === 'object' && readErr !== null && 'code' in readErr
+        ? String((readErr as { code?: unknown }).code)
+        : '';
+      if (code === 'permission-denied') {
+        throw new Error(`${normalizedEmail} is already assigned to another workspace account.`);
+      }
+      throw readErr;
+    }
+
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Omit<MailboxRoute, 'id'>;
       if (existingData.ownerUid !== params.ownerUid) {
         throw new Error(`${normalizedEmail} is already assigned to another workspace account.`);
       }
-      await syncMailboxRouteToWorker({
+      const syncRes = await syncMailboxRouteToWorker({
         action: existingData.status === 'active' ? 'register' : 'remove',
         email: normalizedEmail,
         ownerUid: existingData.ownerUid,
         isCustomDomain: existingData.isCustomDomain,
       });
-      return { id: routeId, ...existingData };
+      return {
+        id: routeId,
+        ...existingData,
+        workerSyncOk: syncRes.ok,
+        workerSyncError: syncRes.error,
+      };
     }
 
     const isCustomDomain =
       params.isCustomDomain !== undefined ? params.isCustomDomain : domainName !== 'mail.sunmedx.sbs';
 
-    await setDoc(ref, {
+    const routePayload = {
       email: normalizedEmail,
       domainName,
       localPart,
       ownerUid: clampStr(params.ownerUid, LIMITS.UID_MAX),
       ownerEmail: clampStr(params.ownerEmail.trim().toLowerCase(), LIMITS.EMAIL_MAX),
       isCustomDomain,
-      status: 'active',
+      status: 'active' as const,
       assignedBy: clampStr(params.assignedBy.trim().toLowerCase(), LIMITS.EMAIL_MAX),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
 
-    await syncMailboxRouteToWorker({
+    try {
+      await setDoc(ref, routePayload);
+    } catch (writeErr) {
+      const code = typeof writeErr === 'object' && writeErr !== null && 'code' in writeErr
+        ? String((writeErr as { code?: unknown }).code)
+        : '';
+      if (code === 'permission-denied' && auth?.currentUser?.emailVerified) {
+        await auth.currentUser.getIdToken(true);
+        await setDoc(ref, routePayload);
+      } else {
+        throw writeErr;
+      }
+    }
+
+    const syncRes = await syncMailboxRouteToWorker({
       action: 'register',
       email: normalizedEmail,
       ownerUid: params.ownerUid,
@@ -1018,6 +1087,8 @@ export async function claimSharedMailboxRoute(params: {
       isCustomDomain,
       status: 'active',
       assignedBy: params.assignedBy.trim().toLowerCase(),
+      workerSyncOk: syncRes.ok,
+      workerSyncError: syncRes.error,
     };
   } catch (err) {
     if (err instanceof Error && err.message.includes('already assigned')) {
