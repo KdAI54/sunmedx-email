@@ -7,6 +7,8 @@ import {
   Paperclip,
   RefreshCw,
   Reply,
+  ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -60,7 +62,9 @@ export const MailView: React.FC<MailViewProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return messages.filter((msg) => {
       const folderMatch =
-        activeFolder === 'starred' ? msg.isStarred && msg.folder !== 'trash' : msg.folder === activeFolder;
+        activeFolder === 'starred'
+          ? msg.isStarred && msg.folder !== 'trash' && msg.folder !== 'spam'
+          : msg.folder === activeFolder;
       if (!folderMatch) return false;
       if (!q) return true;
       return (
@@ -108,8 +112,9 @@ export const MailView: React.FC<MailViewProps> = ({
 
       const ackIds: string[] = [];
       for (const evt of events) {
+        const isMarkedSpam = /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
         await createMailMessage(profile.uid, {
-          folder: 'inbox',
+          folder: isMarkedSpam ? 'spam' : 'inbox',
           threadId: randomId('thr'),
           fromEmail: evt.fromEmail,
           fromName: evt.fromName,
@@ -192,6 +197,21 @@ export const MailView: React.FC<MailViewProps> = ({
           <span className="tabular-nums">{filteredMessages.length} messages</span>
         </div>
         <div className="flex items-center gap-2">
+          {activeFolder === 'spam' && filteredMessages.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                for (const m of filteredMessages) {
+                  await deleteMailMessagePermanently(profile.uid, m.id);
+                }
+                onNotify('info', `Deleted ${filteredMessages.length} spam message(s) permanently.`);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Empty Spam</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSyncInbound}
@@ -206,13 +226,19 @@ export const MailView: React.FC<MailViewProps> = ({
 
       {filteredMessages.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-3">
-          <Inbox className="w-8 h-8 text-slate-300" />
+          {activeFolder === 'spam' ? (
+            <ShieldAlert className="w-8 h-8 text-slate-300" />
+          ) : (
+            <Inbox className="w-8 h-8 text-slate-300" />
+          )}
           <div className="space-y-1">
             <h3 className="text-sm font-semibold text-slate-900">
               No messages in {activeFolder}
             </h3>
             <p className="text-xs text-slate-500 max-w-sm">
-              Compose a new message with Resend or Brevo, sync inbound Cloudflare mail, or load starter workspace messages.
+              {activeFolder === 'spam'
+                ? 'Messages marked as spam appear here. You can restore safe messages to Inbox or delete them permanently.'
+                : 'Compose a new message with Resend or Brevo, sync inbound Cloudflare mail, or load starter workspace messages.'}
             </p>
           </div>
           <div className="flex items-center gap-3 pt-2">
@@ -350,7 +376,21 @@ export const MailView: React.FC<MailViewProps> = ({
                       <MailOpen className="w-4 h-4" />
                     </button>
 
-                    {selectedMessage.folder !== 'archive' && (
+                    {selectedMessage.folder !== 'spam' && selectedMessage.folder !== 'drafts' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triageMailMessage(profile.uid, selectedMessage.id, { folder: 'spam' });
+                          onNotify('info', 'Moved message to Spam.');
+                        }}
+                        title="Report Spam"
+                        className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg cursor-pointer"
+                      >
+                        <ShieldAlert className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {selectedMessage.folder !== 'archive' && selectedMessage.folder !== 'spam' && (
                       <button
                         type="button"
                         onClick={() => {
@@ -364,7 +404,31 @@ export const MailView: React.FC<MailViewProps> = ({
                       </button>
                     )}
 
-                    {selectedMessage.folder !== 'trash' ? (
+                    {selectedMessage.folder === 'spam' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triageMailMessage(profile.uid, selectedMessage.id, { folder: 'inbox' });
+                            onNotify('success', 'Moved message back to Inbox.');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#211D70] bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>Not Spam</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteMailMessagePermanently(profile.uid, selectedMessage.id);
+                            onNotify('info', 'Permanently deleted spam message.');
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          Delete Forever
+                        </button>
+                      </>
+                    ) : selectedMessage.folder !== 'trash' ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -390,6 +454,25 @@ export const MailView: React.FC<MailViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {selectedMessage.folder === 'spam' && (
+                  <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>This message is in Spam. Be cautious with links or attachments from unverified senders.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triageMailMessage(profile.uid, selectedMessage.id, { folder: 'inbox' });
+                        onNotify('success', 'Moved message back to Inbox.');
+                      }}
+                      className="px-3 py-1 bg-white border border-amber-300 text-amber-950 font-medium rounded hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                    >
+                      Report Not Spam
+                    </button>
+                  </div>
+                )}
 
                 {selectedMessage.attachmentNames.length > 0 && (
                   <div className="mt-4 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">

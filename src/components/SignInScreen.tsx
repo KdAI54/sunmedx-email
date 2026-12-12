@@ -14,6 +14,8 @@ import {
 import { CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { PRIMARY_ADMIN_EMAIL, PRIMARY_OWNER_NAME, submitWorkspaceEnquiry } from '../lib/workspaceService';
+import { OfflineIndicator } from './OfflineIndicator';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SunmedxLogo } from './SunmedxLogo';
 
 interface SignInScreenProps {
@@ -370,14 +372,17 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
             </button>
           </nav>
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={signingIn}
-            className="px-5 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {signingIn ? 'Signing in...' : 'Sign In'}
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={signingIn}
+              className="px-5 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {signingIn ? 'Signing in...' : 'Sign In'}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -878,6 +883,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 };

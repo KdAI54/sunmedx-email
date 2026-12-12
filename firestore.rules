@@ -113,7 +113,7 @@ service cloud.firestore {
       isValidId(data.ownerUid) &&
       data.ownerUid == uid &&
       data.folder is string && data.folder.size() <= 20 &&
-      data.folder in ['inbox', 'sent', 'drafts', 'archive', 'trash'] &&
+      data.folder in ['inbox', 'sent', 'drafts', 'spam', 'archive', 'trash'] &&
       isValidId(data.threadId) &&
       data.fromEmail is string && data.fromEmail.size() >= 3 && data.fromEmail.size() <= 254 &&
       data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 100 &&

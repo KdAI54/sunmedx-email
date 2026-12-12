@@ -158,7 +158,7 @@
         },
         "folder": {
           "type": "string",
-          "enum": ["inbox", "sent", "drafts", "archive", "trash"],
+          "enum": ["inbox", "sent", "drafts", "spam", "archive", "trash"],
           "maxLength": 20
         },
         "threadId": {

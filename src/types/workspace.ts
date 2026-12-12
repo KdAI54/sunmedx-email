@@ -1,6 +1,6 @@
 export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'admin';
 
-export type MailFolder = 'inbox' | 'starred' | 'sent' | 'drafts' | 'archive' | 'trash';
+export type MailFolder = 'inbox' | 'starred' | 'sent' | 'drafts' | 'spam' | 'archive' | 'trash';
 
 export type OutboundProvider = 'auto' | 'resend' | 'brevo' | 'cloudflare';
 

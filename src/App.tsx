@@ -20,6 +20,7 @@ import {
   PenSquare,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
@@ -31,8 +32,10 @@ import { ComposeModal } from './components/ComposeModal';
 import { DriveView } from './components/DriveView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MailView } from './components/MailView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PublicBookingView } from './components/PublicBookingView';
 import { PublicShareView } from './components/PublicShareView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SignInScreen } from './components/SignInScreen';
 import { SunmedxLogo } from './components/SunmedxLogo';
 import {
@@ -341,8 +344,9 @@ function SunmedxWorkspace() {
     }
     const ackIds: string[] = [];
     for (const evt of queue) {
+      const isMarkedSpam = /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
       await createMailMessage(profile.uid, {
-        folder: 'inbox',
+        folder: isMarkedSpam ? 'spam' : 'inbox',
         threadId: randomId('thr'),
         fromEmail: evt.fromEmail,
         fromName: evt.fromName,
@@ -465,6 +469,7 @@ function SunmedxWorkspace() {
   }
 
   const unreadCount = messages.filter((m) => m.folder === 'inbox' && !m.isRead).length;
+  const spamCount = messages.filter((m) => m.folder === 'spam').length;
   const activeDomain = domains[0]?.domainName || profile.activeDomain || 'sunmedx.sbs';
   const activePrefix = domains[0]?.senderPrefix || profile.senderLocalPart;
   const preferredProvider = domains[0]?.preferredProvider || 'brevo';
@@ -481,6 +486,7 @@ function SunmedxWorkspace() {
     { id: 'starred', label: 'Starred', icon: <Star className="w-3.5 h-3.5" /> },
     { id: 'sent', label: 'Sent', icon: <Send className="w-3.5 h-3.5" /> },
     { id: 'drafts', label: 'Drafts', icon: <FileEdit className="w-3.5 h-3.5" /> },
+    { id: 'spam', label: 'Spam', icon: <ShieldAlert className="w-3.5 h-3.5" />, count: spamCount || undefined },
     { id: 'archive', label: 'Archive', icon: <Archive className="w-3.5 h-3.5" /> },
     { id: 'trash', label: 'Trash', icon: <Trash2 className="w-3.5 h-3.5" /> },
   ];
@@ -629,6 +635,8 @@ function SunmedxWorkspace() {
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 focus:bg-white"
               />
             </div>
+
+            <PWAInstallButton />
 
             <button
               type="button"
@@ -781,6 +789,7 @@ function SunmedxWorkspace() {
           ))}
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }
