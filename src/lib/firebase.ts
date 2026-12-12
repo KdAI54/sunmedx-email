@@ -64,8 +64,8 @@ function initFirebase(cfg: FirebaseAppletConfig): void {
   appInstance = getApps()[0] ?? initializeApp(cfg);
   try {
     db = cleanDbId
-      ? initializeFirestore(appInstance, { experimentalAutoDetectLongPolling: true }, cleanDbId)
-      : initializeFirestore(appInstance, { experimentalAutoDetectLongPolling: true });
+      ? initializeFirestore(appInstance, { experimentalForceLongPolling: true }, cleanDbId)
+      : initializeFirestore(appInstance, { experimentalForceLongPolling: true });
   } catch {
     db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
   }

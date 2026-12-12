@@ -39,7 +39,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() &&
         request.auth.token.email_verified == true && (
-        request.auth.token.email in ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'] ||
+        (request.auth.token.email is string && request.auth.token.email.lower() in ['info@mail.sunmedx.sbs', 'gml87518@gmail.com']) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -371,7 +371,7 @@ service cloud.firestore {
     // Admin roster (only readable/writable by admins or owner checking own status)
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list: if isAdmin() && existing().uid is string;
+      allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(adminUid) &&
         isValidAdminUser(incoming(), adminUid) &&
         incoming().createdAt == request.time;
@@ -420,10 +420,10 @@ service cloud.firestore {
     match /domainEnquiries/{enquiryId} {
       allow get: if isValidId(enquiryId) && (
         isAdmin() ||
-        (isSignedIn() && request.auth.token.email_verified == true && existing().applicantEmail == request.auth.token.email)
+        (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string && existing().applicantEmail == request.auth.token.email.lower())
       );
       allow list: if isAdmin() ||
-        (isSignedIn() && request.auth.token.email_verified == true && existing().applicantEmail == request.auth.token.email);
+        (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string && existing().applicantEmail == request.auth.token.email.lower());
       allow create: if isValidId(enquiryId) &&
         isValidDomainEnquiry(incoming()) &&
         incoming().status == 'pending_review' &&
@@ -451,7 +451,7 @@ service cloud.firestore {
     // Workspace subscription entitlements (admins manage tiers; owners initialize starter)
     match /subscriptions/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin() && existing().uid is string;
+      allow list: if isAdmin();
       allow create: if isValidId(uid) &&
         isValidWorkspaceSubscription(incoming(), uid) &&
         incoming().createdAt == request.time &&
@@ -485,7 +485,7 @@ service cloud.firestore {
     // Owner-isolated user profiles and workspace subcollections
     match /users/{uid} {
       allow get: if (isOwner(uid) || isAdmin()) && isValidId(uid);
-      allow list: if isAdmin() && existing().uid is string;
+      allow list: if isAdmin();
       allow create: if isOwner(uid) && isValidId(uid) &&
         isValidUserProfile(incoming()) &&
         incoming().createdAt == request.time &&
