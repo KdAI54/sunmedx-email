@@ -12,6 +12,7 @@ import {
   UserPlus,
   Webhook,
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
 import {
   deleteDomainConfig,
   dispatchMailViaApi,
@@ -83,9 +84,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   );
   const [senderName, setSenderName] = useState(primaryDomain?.senderName || profile.displayName);
   const [preferredProvider, setPreferredProvider] = useState<OutboundProvider>(
-    primaryDomain?.preferredProvider && primaryDomain.preferredProvider !== 'auto'
-      ? primaryDomain.preferredProvider
-      : 'brevo'
+    primaryDomain?.preferredProvider ||
+      (serverStatus.brevoConfigured
+        ? 'brevo'
+        : serverStatus.resendConfigured
+        ? 'resend'
+        : serverStatus.cloudflareEmailConfigured
+        ? 'cloudflare'
+        : 'auto')
   );
   const [cfRoutingEnabled, setCfRoutingEnabled] = useState(
     primaryDomain?.cfRoutingEnabled ?? true
@@ -115,7 +121,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setDomainName(primaryDomain.domainName || 'mail.sunmedx.sbs');
     setSenderPrefix(primaryDomain.senderPrefix || profile.senderLocalPart);
     setSenderName(primaryDomain.senderName || profile.displayName);
-    setPreferredProvider(primaryDomain.preferredProvider || 'brevo');
+    setPreferredProvider(
+      primaryDomain.preferredProvider ||
+        (serverStatus.brevoConfigured
+          ? 'brevo'
+          : serverStatus.resendConfigured
+          ? 'resend'
+          : serverStatus.cloudflareEmailConfigured
+          ? 'cloudflare'
+          : 'auto')
+    );
     setCfRoutingEnabled(Boolean(primaryDomain.cfRoutingEnabled));
   }, [primaryDomain, profile.displayName, profile.senderLocalPart]);
 
@@ -245,15 +260,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setSimulatingInbound(true);
     try {
       const targetEmail = `${senderPrefix}@${domainName}`;
+      const token = await auth?.currentUser?.getIdToken();
       const res = await fetch('/api/webhooks/test-inbound', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           fromEmail: 'referrals@partnerclinic.org',
           fromName: 'Partner Referral Desk',
           toEmail: targetEmail,
           subject: `Inbound Cloudflare Test to ${targetEmail}`,
-          bodyText: `Hello ${senderName},\n\nThis message verifies your Cloudflare Email Routing -> Sunmedx webhook pipeline.\n\nTime: ${new Date().toISOString()}`,
+          bodyText: `Hello ${senderName},\n\nThis message verifies your Cloudflare Email Routing -> Sunmedx Worker -> Inbox pipeline.\n\nTime: ${new Date().toISOString()}`,
         }),
       });
       if (!res.ok) {
@@ -759,45 +778,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Cloudflare Email Routing Worker
+                Cloudflare Email Routing Setup
               </h2>
-              <button
-                type="button"
-                onClick={() =>
-                  copyText(
-                    'cfworker',
-                    `export default {\n  async email(message, env) {\n    const raw = await new Response(message.raw).text();\n    const subject = message.headers.get('subject') || '(No Subject)';\n    const idx = raw.indexOf('\\r\\n\\r\\n');\n    const bodyText = idx !== -1 ? raw.slice(idx + 4, idx + 20000) : raw.slice(0, 20000);\n    await fetch(env.SUNMEDX_WEBHOOK_URL, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json', 'X-Webhook-Secret': env.INBOUND_WEBHOOK_SECRET },\n      body: JSON.stringify({ fromEmail: message.from, toEmail: message.to, subject, bodyText })\n    });\n  }\n};`
-                  )
-                }
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#211D70] cursor-pointer"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy Worker</span>
-              </button>
+              <span className="text-[11px] font-medium text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded">
+                Built into sunmedx-email
+              </span>
             </div>
-            <pre className="text-[11px] font-mono bg-slate-900 text-slate-100 p-3.5 rounded-lg overflow-x-auto leading-relaxed">
-{`// Route *@${domainName} -> Email Worker
-// Webhook URL: ${appBaseUrl}/api/webhooks/inbound-email
-export default {
-  async email(message, env) {
-    const raw = await new Response(message.raw).text();
-    const subject = message.headers.get('subject') || '(No Subject)';
-    await fetch(env.SUNMEDX_WEBHOOK_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Secret': env.INBOUND_WEBHOOK_SECRET
-      },
-      body: JSON.stringify({
-        fromEmail: message.from,
-        toEmail: message.to,
-        subject,
-        bodyText: raw.slice(0, 20000)
-      })
-    });
-  }
-};`}
-            </pre>
+            <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4 leading-relaxed">
+              <li>
+                Open <strong>Cloudflare Dashboard -&gt; {domainName} -&gt; Email -&gt; Email Routing</strong> and enable Email Routing (with Cloudflare MX + SPF records active).
+              </li>
+              <li>
+                Go to <strong>Routing rules -&gt; Edit Catch-all</strong> (or create a custom rule for <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">info@{domainName}</code>).
+              </li>
+              <li>
+                Set <strong>Action</strong> to <strong>Send to a Worker</strong> and select <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">sunmedx-email</code>.
+              </li>
+              <li>
+                No Brevo variables or external webhooks are needed: incoming emails are parsed by <code className="font-mono">index.ts</code>, stored in Cloudflare Durable Object SQLite (<code className="font-mono">INBOUND_DO</code>), and synced automatically into your Inbox.
+              </li>
+            </ol>
           </div>
         </div>
       )}

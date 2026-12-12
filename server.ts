@@ -21,10 +21,73 @@ interface InboundWebhookEvent {
   toEmail: string;
   subject: string;
   bodyText: string;
+  isSpam: boolean;
   receivedAt: string;
 }
 
 const inboundQueue: InboundWebhookEvent[] = [];
+
+let cachedDevJwks: { keys: Array<JsonWebKey & { kid?: string }>; expiresAt: number } | null = null;
+
+function decodeBase64Url(input: string): Uint8Array {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(input.length / 4) * 4, '=');
+  return new Uint8Array(Buffer.from(padded, 'base64'));
+}
+
+async function verifyDevFirebaseAuth(req: Request): Promise<{ ok: true; uid: string } | { ok: false; error: string }> {
+  const authHeader = req.header('authorization') || '';
+  const token = authHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() || '';
+  if (!token) return { ok: false, error: 'Authentication token required.' };
+  const parts = token.split('.');
+  if (parts.length !== 3) return { ok: false, error: 'Invalid authentication token format.' };
+  try {
+    const header = JSON.parse(Buffer.from(decodeBase64Url(parts[0])).toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const payload = JSON.parse(Buffer.from(decodeBase64Url(parts[1])).toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      exp?: number;
+      sub?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid || !payload.sub || typeof payload.exp !== 'number') {
+      return { ok: false, error: 'Invalid authentication token.' };
+    }
+    if (payload.exp <= Math.floor(Date.now() / 1000)) {
+      return { ok: false, error: 'Authentication token expired.' };
+    }
+    const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+    if (projectId && (payload.aud !== projectId || payload.iss !== `https://securetoken.google.com/${projectId}`)) {
+      return { ok: false, error: 'Token does not match Firebase project.' };
+    }
+    const now = Date.now();
+    if (!cachedDevJwks || cachedDevJwks.expiresAt <= now) {
+      const r = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+      const data = (await r.json()) as { keys?: Array<JsonWebKey & { kid?: string }> };
+      cachedDevJwks = { keys: Array.isArray(data.keys) ? data.keys : [], expiresAt: now + 30 * 60 * 1000 };
+    }
+    const jwk = cachedDevJwks.keys.find((k) => k.kid === header.kid);
+    if (!jwk) return { ok: false, error: 'Matching signing key not found.' };
+    const cryptoKey = await crypto.webcrypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const valid = await crypto.webcrypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      cryptoKey,
+      decodeBase64Url(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+    );
+    if (!valid) return { ok: false, error: 'Invalid token signature.' };
+    return { ok: true, uid: payload.sub };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Token verification failed.' };
+  }
+}
 
 function timingSafeMatch(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8');
@@ -437,6 +500,7 @@ async function createServer() {
       toEmail,
       subject,
       bodyText,
+      isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
       receivedAt: new Date().toISOString(),
     };
 
@@ -448,7 +512,12 @@ async function createServer() {
     res.status(202).json({ ok: true, id: event.id, queued: true });
   });
 
-  app.post('/api/webhooks/test-inbound', (req: Request, res: Response) => {
+  app.post('/api/webhooks/test-inbound', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
     const body = (req.body || {}) as Record<string, unknown>;
     const fromEmail = sanitizeStr(body.fromEmail || 'referrals@partnerclinic.org', 254);
     const fromName = sanitizeStr(body.fromName || 'Partner Referral Desk', 100);
@@ -468,6 +537,7 @@ async function createServer() {
       toEmail,
       subject,
       bodyText,
+      isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
       receivedAt: new Date().toISOString(),
     };
 
@@ -479,11 +549,21 @@ async function createServer() {
     res.status(202).json({ ok: true, id: event.id, queued: true });
   });
 
-  app.get('/api/webhooks/inbound-events', (_req: Request, res: Response) => {
+  app.get('/api/webhooks/inbound-events', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error, events: [] });
+      return;
+    }
     res.json({ events: inboundQueue });
   });
 
-  app.post('/api/webhooks/inbound-events/ack', (req: Request, res: Response) => {
+  app.post('/api/webhooks/inbound-events/ack', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
     const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
     const idSet = new Set(ids.filter((id: unknown): id is string => typeof id === 'string'));
     for (let i = inboundQueue.length - 1; i >= 0; i--) {

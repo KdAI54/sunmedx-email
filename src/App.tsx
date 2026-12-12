@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -324,59 +324,130 @@ function SunmedxWorkspace() {
     };
   }, [firebaseReady, authReady, uid, profileReady, user?.email]);
 
-  const handleSyncInboundFromAdmin = async () => {
-    if (!profile) return;
-    const res = await fetch('/api/webhooks/inbound-events');
-    const data = (await res.json()) as {
-      events?: Array<{
-        id: string;
-        fromEmail: string;
-        fromName: string;
-        toEmail: string;
-        subject: string;
-        bodyText: string;
-      }>;
+  const syncInFlightRef = useRef(false);
+  const syncedInboundIdsRef = useRef<Set<string>>(new Set());
+
+  const syncInboundQueue = useCallback(
+    async (silent = false) => {
+      if (!profile || !auth?.currentUser) return;
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      try {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch('/api/webhooks/inbound-events', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          if (!silent) {
+            notify('error', 'Unable to check inbound mail queue.');
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          events?: Array<{
+            id: string;
+            fromEmail: string;
+            fromName: string;
+            toEmail: string;
+            subject: string;
+            bodyText: string;
+            isSpam?: boolean;
+          }>;
+        };
+        const queue = (data.events || []).filter((evt) => !syncedInboundIdsRef.current.has(evt.id));
+        if (queue.length === 0) {
+          if (!silent) {
+            notify('info', 'No pending inbound emails in queue.');
+          }
+          return;
+        }
+
+        const ackIds: string[] = [];
+        let inboxAdded = 0;
+        let spamAdded = 0;
+        for (const evt of queue) {
+          syncedInboundIdsRef.current.add(evt.id);
+          const isMarkedSpam = Boolean(evt.isSpam) || /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
+          await createMailMessage(profile.uid, {
+            folder: isMarkedSpam ? 'spam' : 'inbox',
+            threadId: randomId('thr'),
+            fromEmail: evt.fromEmail,
+            fromName: evt.fromName,
+            toEmail: evt.toEmail,
+            subject: evt.subject,
+            snippet: evt.bodyText.replace(/\s+/g, ' '),
+            bodyText: evt.bodyText,
+            isRead: false,
+            isStarred: false,
+            deliveryStatus: 'received',
+            attachmentNames: [],
+            attachmentDriveIds: [],
+          });
+          await recordDeliveryLog(profile.uid, {
+            provider: 'cloudflare_inbound',
+            direction: 'inbound',
+            recipient: evt.toEmail,
+            subject: evt.subject,
+            status: 'delivered',
+            detail: `Received from ${evt.fromEmail} via Cloudflare Email Routing${isMarkedSpam ? ' (Spam)' : ''}.`,
+          });
+          ackIds.push(evt.id);
+          if (isMarkedSpam) spamAdded += 1;
+          else inboxAdded += 1;
+        }
+
+        await fetch('/api/webhooks/inbound-events/ack', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ids: ackIds }),
+        });
+
+        const parts: string[] = [];
+        if (inboxAdded > 0) parts.push(`${inboxAdded} to Inbox`);
+        if (spamAdded > 0) parts.push(`${spamAdded} to Spam`);
+        notify('success', `Received ${queue.length} inbound email${queue.length > 1 ? 's' : ''} (${parts.join(', ')}).`);
+      } catch (err) {
+        if (!silent) {
+          notify('error', err instanceof Error ? err.message : 'Failed to sync inbound emails.');
+        }
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [profile, notify]
+  );
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !profileReady) return;
+    void syncInboundQueue(true);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncInboundQueue(true);
+      }
+    }, 15000);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncInboundQueue(true);
+      }
     };
-    const queue = data.events || [];
-    if (queue.length === 0) {
-      notify('info', 'No pending inbound events in queue.');
-      return;
-    }
-    const ackIds: string[] = [];
-    for (const evt of queue) {
-      const isMarkedSpam = /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
-      await createMailMessage(profile.uid, {
-        folder: isMarkedSpam ? 'spam' : 'inbox',
-        threadId: randomId('thr'),
-        fromEmail: evt.fromEmail,
-        fromName: evt.fromName,
-        toEmail: evt.toEmail,
-        subject: evt.subject,
-        snippet: evt.bodyText.replace(/\s+/g, ' '),
-        bodyText: evt.bodyText,
-        isRead: false,
-        isStarred: false,
-        deliveryStatus: 'received',
-        attachmentNames: [],
-        attachmentDriveIds: [],
-      });
-      await recordDeliveryLog(profile.uid, {
-        provider: 'cloudflare_inbound',
-        direction: 'inbound',
-        recipient: evt.toEmail,
-        subject: evt.subject,
-        status: 'delivered',
-        detail: `Ingested inbound test from ${evt.fromEmail}.`,
-      });
-      ackIds.push(evt.id);
-    }
-    await fetch('/api/webhooks/inbound-events/ack', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: ackIds }),
-    });
-    notify('success', `Ingested ${queue.length} inbound message(s) into Inbox.`);
-  };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [firebaseReady, authReady, uid, profileReady, syncInboundQueue]);
+
+  const handleSyncInboundFromAdmin = useCallback(async () => {
+    await syncInboundQueue(false);
+  }, [syncInboundQueue]);
 
   if (checkingFirebase) {
     return (
@@ -472,7 +543,13 @@ function SunmedxWorkspace() {
   const spamCount = messages.filter((m) => m.folder === 'spam').length;
   const activeDomain = domains[0]?.domainName || profile.activeDomain || 'sunmedx.sbs';
   const activePrefix = domains[0]?.senderPrefix || profile.senderLocalPart;
-  const preferredProvider = domains[0]?.preferredProvider || 'brevo';
+  const storedProvider = domains[0]?.preferredProvider;
+  const preferredProvider =
+    !storedProvider ||
+    (storedProvider === 'brevo' && !serverStatus.brevoConfigured) ||
+    (storedProvider === 'resend' && !serverStatus.resendConfigured)
+      ? 'auto'
+      : storedProvider;
 
   const navItems: Array<{ id: WorkspaceSection; label: string; icon: React.ReactNode }> = [
     { id: 'mail', label: 'Mail', icon: <Mail className="w-4 h-4" /> },
@@ -707,6 +784,7 @@ function SunmedxWorkspace() {
                   draft: opts?.draft || null,
                 })
               }
+              onSyncInbound={handleSyncInboundFromAdmin}
               onNotify={notify}
             />
           )}

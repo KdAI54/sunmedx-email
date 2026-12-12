@@ -13,13 +13,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  createMailMessage,
   deleteMailMessagePermanently,
-  recordDeliveryLog,
   seedStarterWorkspace,
   triageMailMessage,
 } from '../lib/workspaceService';
-import { formatTimestamp, randomId } from '../lib/validators';
+import { formatTimestamp } from '../lib/validators';
 import type { DriveFile, MailFolder, MailMessage, UserProfile } from '../types/workspace';
 
 interface MailViewProps {
@@ -31,6 +29,7 @@ interface MailViewProps {
   loading: boolean;
   onSelectFolder: (folder: MailFolder) => void;
   onCompose: (opts?: { replyTo?: MailMessage; draft?: MailMessage }) => void;
+  onSyncInbound: () => Promise<void>;
   onNotify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }
 
@@ -52,6 +51,7 @@ export const MailView: React.FC<MailViewProps> = ({
   searchQuery,
   loading,
   onCompose,
+  onSyncInbound,
   onNotify,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -92,62 +92,9 @@ export const MailView: React.FC<MailViewProps> = ({
   const handleSyncInbound = async () => {
     setSyncingWebhook(true);
     try {
-      const res = await fetch('/api/webhooks/inbound-events');
-      const data = (await res.json()) as {
-        events?: Array<{
-          id: string;
-          fromEmail: string;
-          fromName: string;
-          toEmail: string;
-          subject: string;
-          bodyText: string;
-        }>;
-      };
-      const events = data.events || [];
-      if (events.length === 0) {
-        onNotify('info', 'No pending inbound Cloudflare emails in queue.');
-        setSyncingWebhook(false);
-        return;
-      }
-
-      const ackIds: string[] = [];
-      for (const evt of events) {
-        const isMarkedSpam = /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
-        await createMailMessage(profile.uid, {
-          folder: isMarkedSpam ? 'spam' : 'inbox',
-          threadId: randomId('thr'),
-          fromEmail: evt.fromEmail,
-          fromName: evt.fromName,
-          toEmail: evt.toEmail,
-          subject: evt.subject,
-          snippet: evt.bodyText.replace(/\s+/g, ' '),
-          bodyText: evt.bodyText,
-          isRead: false,
-          isStarred: false,
-          deliveryStatus: 'received',
-          attachmentNames: [],
-          attachmentDriveIds: [],
-        });
-        await recordDeliveryLog(profile.uid, {
-          provider: 'cloudflare_inbound',
-          direction: 'inbound',
-          recipient: evt.toEmail,
-          subject: evt.subject,
-          status: 'delivered',
-          detail: `Received from ${evt.fromEmail} via Cloudflare Email Routing webhook.`,
-        });
-        ackIds.push(evt.id);
-      }
-
-      await fetch('/api/webhooks/inbound-events/ack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: ackIds }),
-      });
-
-      onNotify('success', `Synced ${events.length} inbound email${events.length > 1 ? 's' : ''} into Inbox.`);
+      await onSyncInbound();
     } catch {
-      onNotify('error', 'Failed to sync inbound webhook queue.');
+      onNotify('error', 'Failed to sync inbound Cloudflare queue.');
     } finally {
       setSyncingWebhook(false);
     }

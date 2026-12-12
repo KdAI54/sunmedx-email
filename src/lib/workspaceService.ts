@@ -77,7 +77,7 @@ export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
       domainName: 'mail.sunmedx.sbs',
       senderName: profile.displayName,
       senderPrefix: localPart,
-      preferredProvider: 'brevo',
+      preferredProvider: 'auto',
       cfRoutingEnabled: true,
       providerVerified: false,
       verificationStatus: 'sandbox',
