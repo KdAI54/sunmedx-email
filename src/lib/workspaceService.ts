@@ -14,21 +14,28 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
-import { clampStr, LIMITS, randomId, REGEX, slugify, todayDateStr } from './validators';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { getPlanDefinition } from './plans';
+import { clampStr, emailToRouteDocId, LIMITS, randomId, REGEX, slugify, todayDateStr } from './validators';
 import type {
   AdminUser,
+  BillingServerStatus,
   BookingProfile,
   BookingRequest,
   BusySlot,
   CalendarEvent,
   DeliveryLog,
   DomainConfig,
+  DomainEnquiry,
   DriveFile,
+  EnquiryStatus,
+  MailboxRoute,
   MailMessage,
   OutboundProvider,
+  PlanTier,
   PublicShare,
   UserProfile,
+  WorkspaceSubscription,
 } from '../types/workspace';
 
 export const PRIMARY_ADMIN_EMAIL = 'info@mail.sunmedx.sbs';
@@ -834,6 +841,9 @@ export async function submitWorkspaceEnquiry(params: {
   email: string;
   phone: string;
   domain: string;
+  requestedPrefix?: string;
+  requestedTier?: PlanTier;
+  notes?: string;
   experienceLevel: string;
   qualification: string;
 }): Promise<{
@@ -852,5 +862,608 @@ export async function submitWorkspaceEnquiry(params: {
     mode?: 'live' | 'sandbox';
     detail?: string;
     error?: string;
+  };
+}
+
+async function getBearerHeaders(withJson = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (withJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (auth?.currentUser) {
+    const token = await auth.currentUser.getIdToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function ensureSubscriptionDoc(uid: string): Promise<WorkspaceSubscription> {
+  const path = `subscriptions/${uid}`;
+  const ref = doc(db, 'subscriptions', uid);
+  const starter = getPlanDefinition('starter');
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return snap.data() as WorkspaceSubscription;
+    }
+    const payload = {
+      uid,
+      planTier: 'starter' as PlanTier,
+      billingStatus: 'free' as const,
+      razorpayCustomerId: '',
+      razorpaySubscriptionId: '',
+      razorpayPaymentId: '',
+      maxMailboxes: starter.maxMailboxes,
+      maxCustomDomains: starter.maxCustomDomains,
+      maxDriveBytes: starter.maxDriveBytes,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    return {
+      uid,
+      planTier: 'starter',
+      billingStatus: 'free',
+      razorpayCustomerId: '',
+      razorpaySubscriptionId: '',
+      razorpayPaymentId: '',
+      maxMailboxes: starter.maxMailboxes,
+      maxCustomDomains: starter.maxCustomDomains,
+      maxDriveBytes: starter.maxDriveBytes,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncMailboxRouteToWorker(params: {
+  action: 'register' | 'remove';
+  email: string;
+  ownerUid?: string;
+  isCustomDomain?: boolean;
+}): Promise<void> {
+  if (!auth?.currentUser) return;
+  try {
+    const headers = await getBearerHeaders(true);
+    await fetch('/api/mailbox/sync-route', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+  } catch {
+    // Non-blocking: worker also reads Firestore routes on drain
+  }
+}
+
+export async function syncUserRoutesToWorker(routes: MailboxRoute[]): Promise<void> {
+  for (const r of routes) {
+    if (r.status === 'active') {
+      await syncMailboxRouteToWorker({
+        action: 'register',
+        email: r.email,
+        ownerUid: r.ownerUid,
+        isCustomDomain: r.isCustomDomain,
+      });
+    }
+  }
+}
+
+export async function claimSharedMailboxRoute(params: {
+  email: string;
+  ownerUid: string;
+  ownerEmail: string;
+  assignedBy: string;
+  isCustomDomain?: boolean;
+}): Promise<MailboxRoute> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  if (!REGEX.EMAIL.test(normalizedEmail)) {
+    throw new Error('Enter a valid email address.');
+  }
+  const [rawLocal, rawDomain] = normalizedEmail.split('@');
+  const localPart = clampStr(rawLocal || '', LIMITS.LOCAL_PART_MAX).toLowerCase();
+  const domainName = clampStr(rawDomain || '', LIMITS.DOMAIN_MAX).toLowerCase();
+  if (!REGEX.LOCAL_PART.test(localPart) || !REGEX.DOMAIN.test(domainName)) {
+    throw new Error('Mailbox prefix or domain contains unsupported characters.');
+  }
+  const routeId = emailToRouteDocId(normalizedEmail);
+  const path = `mailboxRoutes/${routeId}`;
+  const ref = doc(db, 'mailboxRoutes', routeId);
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const existingData = existing.data() as Omit<MailboxRoute, 'id'>;
+      if (existingData.ownerUid !== params.ownerUid) {
+        throw new Error(`${normalizedEmail} is already assigned to another workspace account.`);
+      }
+      await syncMailboxRouteToWorker({
+        action: existingData.status === 'active' ? 'register' : 'remove',
+        email: normalizedEmail,
+        ownerUid: existingData.ownerUid,
+        isCustomDomain: existingData.isCustomDomain,
+      });
+      return { id: routeId, ...existingData };
+    }
+
+    const isCustomDomain =
+      params.isCustomDomain !== undefined ? params.isCustomDomain : domainName !== 'mail.sunmedx.sbs';
+
+    await setDoc(ref, {
+      email: normalizedEmail,
+      domainName,
+      localPart,
+      ownerUid: clampStr(params.ownerUid, LIMITS.UID_MAX),
+      ownerEmail: clampStr(params.ownerEmail.trim().toLowerCase(), LIMITS.EMAIL_MAX),
+      isCustomDomain,
+      status: 'active',
+      assignedBy: clampStr(params.assignedBy.trim().toLowerCase(), LIMITS.EMAIL_MAX),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await syncMailboxRouteToWorker({
+      action: 'register',
+      email: normalizedEmail,
+      ownerUid: params.ownerUid,
+      isCustomDomain,
+    });
+
+    return {
+      id: routeId,
+      email: normalizedEmail,
+      domainName,
+      localPart,
+      ownerUid: params.ownerUid,
+      ownerEmail: params.ownerEmail.trim().toLowerCase(),
+      isCustomDomain,
+      status: 'active',
+      assignedBy: params.assignedBy.trim().toLowerCase(),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already assigned')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleMailboxRouteStatus(
+  route: MailboxRoute,
+  nextStatus: 'active' | 'suspended'
+): Promise<void> {
+  const path = `mailboxRoutes/${route.id}`;
+  try {
+    await updateDoc(doc(db, 'mailboxRoutes', route.id), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    await syncMailboxRouteToWorker({
+      action: nextStatus === 'active' ? 'register' : 'remove',
+      email: route.email,
+      ownerUid: route.ownerUid,
+      isCustomDomain: route.isCustomDomain,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMailboxRoute(route: MailboxRoute): Promise<void> {
+  const path = `mailboxRoutes/${route.id}`;
+  try {
+    await deleteDoc(doc(db, 'mailboxRoutes', route.id));
+    await syncMailboxRouteToWorker({
+      action: 'remove',
+      email: route.email,
+      ownerUid: route.ownerUid,
+      isCustomDomain: route.isCustomDomain,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function submitDomainEnquiryDoc(params: {
+  fullName: string;
+  email: string;
+  phone: string;
+  requestedDomain: string;
+  requestedPrefix: string;
+  requestedTier: PlanTier;
+  notes: string;
+  experienceLevel: string;
+  qualification: string;
+}): Promise<{
+  ok: boolean;
+  enquiryId?: string;
+  mode?: 'live' | 'sandbox';
+  detail?: string;
+  error?: string;
+}> {
+  const applicantName = clampStr(params.fullName, LIMITS.NAME_MAX);
+  const applicantEmail = clampStr(params.email.toLowerCase(), LIMITS.EMAIL_MAX);
+  const phone = clampStr(params.phone || '', LIMITS.PHONE_MAX);
+  const requestedDomain = clampStr(
+    (params.requestedDomain || 'mail.sunmedx.sbs').toLowerCase(),
+    LIMITS.DOMAIN_MAX
+  );
+  const requestedPrefix = clampStr(
+    (params.requestedPrefix || 'info').toLowerCase(),
+    LIMITS.LOCAL_PART_MAX
+  );
+  const notesCombined = clampStr(
+    [
+      params.notes,
+      params.experienceLevel ? `Scale: ${params.experienceLevel}` : '',
+      params.qualification ? `Relay: ${params.qualification}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    LIMITS.NOTES_MAX
+  );
+
+  if (!applicantName || !REGEX.EMAIL.test(applicantEmail)) {
+    return { ok: false, error: 'Please enter a valid full name and email address.' };
+  }
+  if (!REGEX.DOMAIN.test(requestedDomain)) {
+    return { ok: false, error: 'Enter a valid domain such as mail.sunmedx.sbs or clinic.com.' };
+  }
+  if (!REGEX.LOCAL_PART.test(requestedPrefix)) {
+    return { ok: false, error: 'Prefix may only contain letters, numbers, dots, underscores, or hyphens.' };
+  }
+
+  const enquiryId = randomId('enq');
+  const path = `domainEnquiries/${enquiryId}`;
+  try {
+    await setDoc(doc(db, 'domainEnquiries', enquiryId), {
+      applicantName,
+      applicantEmail,
+      phone,
+      requestedDomain,
+      requestedPrefix,
+      requestedTier: params.requestedTier,
+      notes: notesCombined,
+      status: 'pending_review',
+      adminNotes: '',
+      razorpayPaymentLinkUrl: '',
+      razorpayPaymentLinkId: '',
+      assignedUid: '',
+      reviewedBy: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  const apiRes = await submitWorkspaceEnquiry({
+    fullName: applicantName,
+    email: applicantEmail,
+    phone,
+    domain: requestedDomain,
+    requestedPrefix,
+    requestedTier: params.requestedTier,
+    notes: notesCombined,
+    experienceLevel: params.experienceLevel,
+    qualification: params.qualification,
+  });
+
+  return {
+    ...apiRes,
+    enquiryId,
+  };
+}
+
+export async function updateDomainEnquiryAdmin(
+  enquiryId: string,
+  adminEmail: string,
+  updates: {
+    requestedDomain?: string;
+    requestedPrefix?: string;
+    requestedTier?: PlanTier;
+    status: EnquiryStatus;
+    adminNotes: string;
+    razorpayPaymentLinkUrl?: string;
+    razorpayPaymentLinkId?: string;
+    assignedUid?: string;
+  }
+): Promise<void> {
+  const path = `domainEnquiries/${enquiryId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      status: updates.status,
+      adminNotes: clampStr(updates.adminNotes || '', LIMITS.NOTES_MAX),
+      reviewedBy: clampStr(adminEmail.toLowerCase(), LIMITS.EMAIL_MAX),
+      reviewedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.requestedDomain !== undefined) {
+      payload.requestedDomain = clampStr(updates.requestedDomain.toLowerCase(), LIMITS.DOMAIN_MAX);
+    }
+    if (updates.requestedPrefix !== undefined) {
+      payload.requestedPrefix = clampStr(updates.requestedPrefix.toLowerCase(), LIMITS.LOCAL_PART_MAX);
+    }
+    if (updates.requestedTier !== undefined) {
+      payload.requestedTier = updates.requestedTier;
+    }
+    if (updates.razorpayPaymentLinkUrl !== undefined) {
+      payload.razorpayPaymentLinkUrl = clampStr(updates.razorpayPaymentLinkUrl, LIMITS.URL_MAX);
+    }
+    if (updates.razorpayPaymentLinkId !== undefined) {
+      payload.razorpayPaymentLinkId = clampStr(updates.razorpayPaymentLinkId, LIMITS.UID_MAX);
+    }
+    if (updates.assignedUid !== undefined) {
+      payload.assignedUid = clampStr(updates.assignedUid, LIMITS.UID_MAX);
+    }
+
+    await updateDoc(doc(db, 'domainEnquiries', enquiryId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserSubscriptionAdmin(
+  uid: string,
+  planTier: PlanTier,
+  billingStatus: 'free' | 'active' | 'pending' | 'past_due' | 'cancelled',
+  extra?: {
+    razorpayCustomerId?: string;
+    razorpaySubscriptionId?: string;
+    razorpayPaymentId?: string;
+  }
+): Promise<void> {
+  const path = `subscriptions/${uid}`;
+  const ref = doc(db, 'subscriptions', uid);
+  const plan = getPlanDefinition(planTier);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const curr = existing.data() as WorkspaceSubscription;
+      await updateDoc(ref, {
+        planTier,
+        billingStatus,
+        razorpayCustomerId: clampStr(
+          extra?.razorpayCustomerId ?? curr.razorpayCustomerId ?? '',
+          LIMITS.UID_MAX
+        ),
+        razorpaySubscriptionId: clampStr(
+          extra?.razorpaySubscriptionId ?? curr.razorpaySubscriptionId ?? '',
+          LIMITS.UID_MAX
+        ),
+        razorpayPaymentId: clampStr(
+          extra?.razorpayPaymentId ?? curr.razorpayPaymentId ?? '',
+          LIMITS.UID_MAX
+        ),
+        maxMailboxes: plan.maxMailboxes,
+        maxCustomDomains: plan.maxCustomDomains,
+        maxDriveBytes: plan.maxDriveBytes,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid,
+        planTier,
+        billingStatus,
+        razorpayCustomerId: clampStr(extra?.razorpayCustomerId ?? '', LIMITS.UID_MAX),
+        razorpaySubscriptionId: clampStr(extra?.razorpaySubscriptionId ?? '', LIMITS.UID_MAX),
+        razorpayPaymentId: clampStr(extra?.razorpayPaymentId ?? '', LIMITS.UID_MAX),
+        maxMailboxes: plan.maxMailboxes,
+        maxCustomDomains: plan.maxCustomDomains,
+        maxDriveBytes: plan.maxDriveBytes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function provisionEnquiryWorkspace(params: {
+  enquiry: DomainEnquiry;
+  adminEmail: string;
+  targetUid: string;
+  assignedPrefix: string;
+  assignedDomain: string;
+  planTier: PlanTier;
+  adminNotes: string;
+}): Promise<{ preSignupQueued: boolean; assignedEmail: string }> {
+  const prefix = clampStr(params.assignedPrefix.trim().toLowerCase(), LIMITS.LOCAL_PART_MAX);
+  const domain = clampStr(params.assignedDomain.trim().toLowerCase(), LIMITS.DOMAIN_MAX);
+  const assignedEmail = `${prefix}@${domain}`;
+  const isCustomDomain = domain !== 'mail.sunmedx.sbs';
+  const cleanTargetUid = params.targetUid.trim();
+
+  if (!REGEX.EMAIL.test(assignedEmail)) {
+    throw new Error('Assigned prefix and domain must form a valid email address.');
+  }
+
+  if (cleanTargetUid) {
+    await updateUserSubscriptionAdmin(
+      cleanTargetUid,
+      params.planTier,
+      params.planTier === 'starter' ? 'free' : 'active'
+    );
+
+    await claimSharedMailboxRoute({
+      email: assignedEmail,
+      ownerUid: cleanTargetUid,
+      ownerEmail: params.enquiry.applicantEmail,
+      assignedBy: params.adminEmail,
+      isCustomDomain,
+    });
+
+    if (isCustomDomain) {
+      await saveDomainConfig(
+        cleanTargetUid,
+        randomId('dom'),
+        {
+          domainName: domain,
+          senderName: params.enquiry.applicantName,
+          senderPrefix: prefix,
+          preferredProvider: 'auto',
+          cfRoutingEnabled: true,
+          providerVerified: false,
+          verificationStatus: 'pending',
+        },
+        true
+      );
+    }
+  }
+
+  const headers = await getBearerHeaders(true);
+  await fetch('/api/admin/enquiries/register-claim', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      applicantEmail: params.enquiry.applicantEmail,
+      enquiryId: params.enquiry.id,
+      planTier: params.planTier,
+      assignedEmail,
+      isCustomDomain,
+      targetUid: cleanTargetUid,
+    }),
+  });
+
+  await updateDomainEnquiryAdmin(params.enquiry.id, params.adminEmail, {
+    requestedDomain: domain,
+    requestedPrefix: prefix,
+    requestedTier: params.planTier,
+    status: cleanTargetUid ? 'provisioned' : 'approved',
+    adminNotes: params.adminNotes,
+    assignedUid: cleanTargetUid,
+  });
+
+  return { preSignupQueued: !cleanTargetUid, assignedEmail };
+}
+
+export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(50)));
+    return snap.docs.map((d) => d.data() as UserProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+export async function fetchBillingServerStatus(): Promise<BillingServerStatus> {
+  const res = await fetch('/api/billing/status');
+  return (await res.json()) as BillingServerStatus;
+}
+
+export async function fetchServerBillingEntitlement(): Promise<WorkspaceSubscription | null> {
+  if (!auth?.currentUser) return null;
+  const headers = await getBearerHeaders(false);
+  const res = await fetch('/api/billing/me', { headers });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { ok: boolean; billing?: WorkspaceSubscription | null };
+  return data.billing || null;
+}
+
+export async function createRazorpaySubscriptionCheckout(planTier: 'pro' | 'team'): Promise<{
+  ok: boolean;
+  mode?: 'live' | 'sandbox';
+  kind?: 'subscription' | 'payment_link';
+  subscriptionId?: string;
+  paymentLinkId?: string;
+  shortUrl?: string;
+  detail?: string;
+  error?: string;
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/billing/create-subscription', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ planTier }),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    mode?: 'live' | 'sandbox';
+    kind?: 'subscription' | 'payment_link';
+    subscriptionId?: string;
+    paymentLinkId?: string;
+    shortUrl?: string;
+    detail?: string;
+    error?: string;
+  };
+}
+
+export async function createAdminEnquiryPaymentLink(params: {
+  enquiryId: string;
+  applicantName: string;
+  applicantEmail: string;
+  requestedDomain: string;
+  planTier: 'pro' | 'team';
+}): Promise<{
+  ok: boolean;
+  mode?: 'live' | 'sandbox';
+  paymentLinkId?: string;
+  shortUrl?: string;
+  detail?: string;
+  error?: string;
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/billing/create-payment-link', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    mode?: 'live' | 'sandbox';
+    paymentLinkId?: string;
+    shortUrl?: string;
+    detail?: string;
+    error?: string;
+  };
+}
+
+export async function confirmRazorpayPayment(params: {
+  planTier: 'pro' | 'team';
+  razorpay_payment_id: string;
+  razorpay_subscription_id?: string;
+  razorpay_payment_link_id?: string;
+  razorpay_payment_link_reference_id?: string;
+  razorpay_payment_link_status?: string;
+  razorpay_signature: string;
+}): Promise<{ ok: boolean; billing?: WorkspaceSubscription; error?: string }> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/billing/confirm', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as { ok: boolean; billing?: WorkspaceSubscription; error?: string };
+}
+
+export async function claimApprovedEnquiryOnLogin(): Promise<{
+  ok: boolean;
+  claimed?: {
+    applicantEmail: string;
+    enquiryId: string;
+    planTier: PlanTier;
+    assignedEmail: string;
+    isCustomDomain: boolean;
+  } | null;
+  billing?: WorkspaceSubscription;
+}> {
+  if (!auth?.currentUser?.emailVerified) return { ok: true, claimed: null };
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/billing/claim-approved', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) return { ok: false, claimed: null };
+  return (await res.json()) as {
+    ok: boolean;
+    claimed?: {
+      applicantEmail: string;
+      enquiryId: string;
+      planTier: PlanTier;
+      assignedEmail: string;
+      isCustomDomain: boolean;
+    } | null;
+    billing?: WorkspaceSubscription;
   };
 }

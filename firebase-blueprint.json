@@ -615,6 +615,199 @@
         }
       },
       "required": ["ownerUid", "fileId", "shareSlug", "name", "mimeType", "sizeBytes", "contentText", "isActive", "createdAt", "updatedAt"]
+    },
+    "MailboxRoute": {
+      "title": "MailboxRoute",
+      "description": "Maps a specific email address (shared or custom domain) to an owning workspace UID for per-recipient isolation.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "domainName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+        },
+        "localPart": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "isCustomDomain": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "maxLength": 20
+        },
+        "assignedBy": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "domainName", "localPart", "ownerUid", "ownerEmail", "isCustomDomain", "status", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "DomainEnquiry": {
+      "title": "DomainEnquiry",
+      "description": "Public domain onboarding enquiry subject to manual admin review, optional Razorpay payment, and workspace provisioning.",
+      "type": "object",
+      "properties": {
+        "applicantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "applicantEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "requestedDomain": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+        },
+        "requestedPrefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "requestedTier": {
+          "type": "string",
+          "enum": ["starter", "pro", "team"],
+          "maxLength": 16
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_review", "awaiting_payment", "approved", "provisioned", "rejected"],
+          "maxLength": 24
+        },
+        "adminNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "razorpayPaymentLinkId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "razorpayPaymentLinkUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "assignedUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["applicantName", "applicantEmail", "phone", "requestedDomain", "requestedPrefix", "requestedTier", "notes", "status", "adminNotes", "razorpayPaymentLinkId", "razorpayPaymentLinkUrl", "assignedUid", "reviewedBy", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSubscription": {
+      "title": "WorkspaceSubscription",
+      "description": "Subscription tier and quota entitlement for each workspace owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["starter", "pro", "team"],
+          "maxLength": 16
+        },
+        "billingStatus": {
+          "type": "string",
+          "enum": ["free", "active", "pending", "past_due", "cancelled"],
+          "maxLength": 16
+        },
+        "razorpayCustomerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "razorpaySubscriptionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "razorpayPaymentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "maxMailboxes": {
+          "type": "number"
+        },
+        "maxCustomDomains": {
+          "type": "number"
+        },
+        "maxDriveBytes": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "planTier", "billingStatus", "razorpayCustomerId", "razorpaySubscriptionId", "razorpayPaymentId", "maxMailboxes", "maxCustomDomains", "maxDriveBytes", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -632,7 +825,7 @@
     },
     "/users/{uid}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/MailMessage" },
-      "description": "Owner-scoped mailbox messages across Inbox, Sent, Drafts, Archive, and Trash."
+      "description": "Owner-scoped mailbox messages across Inbox, Sent, Drafts, Spam, Archive, and Trash."
     },
     "/users/{uid}/deliveryLogs/{logId}": {
       "schema": { "$ref": "#/entities/DeliveryLog" },
@@ -661,6 +854,18 @@
     "/publicShares/{shareSlug}": {
       "schema": { "$ref": "#/entities/PublicShare" },
       "description": "Explicitly shared Drive files accessible by unique share slug."
+    },
+    "/mailboxRoutes/{routeId}": {
+      "schema": { "$ref": "#/entities/MailboxRoute" },
+      "description": "Authoritative mapping between individual email addresses and workspace owner UIDs."
+    },
+    "/domainEnquiries/{enquiryId}": {
+      "schema": { "$ref": "#/entities/DomainEnquiry" },
+      "description": "Customer domain onboarding enquiries requiring manual admin review before provisioning."
+    },
+    "/subscriptions/{uid}": {
+      "schema": { "$ref": "#/entities/WorkspaceSubscription" },
+      "description": "User subscription plan tiers and quota limits."
     }
   }
 }

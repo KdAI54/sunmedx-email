@@ -5,6 +5,9 @@ export const LIMITS = {
   DOMAIN_MAX: 120,
   LOCAL_PART_MAX: 64,
   TIMEZONE_MAX: 64,
+  PHONE_MAX: 32,
+  URL_MAX: 500,
+  NOTES_MAX: 500,
   SUBJECT_MAX: 240,
   SNIPPET_MAX: 300,
   BODY_MAX: 50000,
@@ -44,6 +47,17 @@ export function slugify(val: string): string {
   return cleaned.length >= 2 ? cleaned : 'sunmedx-book';
 }
 
+export function emailToRouteDocId(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const bytes = new TextEncoder().encode(normalized);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64url = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `rt_${b64url}`.slice(0, 128);
+}
+
 export function randomId(prefix = 'id'): string {
   const rand = Math.random().toString(36).slice(2, 10);
   const ts = Date.now().toString(36);
@@ -55,7 +69,12 @@ export function formatTimestamp(ts: unknown): string {
   let date: Date | null = null;
   if (ts instanceof Date) {
     date = ts;
-  } else if (typeof ts === 'object' && ts !== null && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+  } else if (
+    typeof ts === 'object' &&
+    ts !== null &&
+    'toDate' in ts &&
+    typeof (ts as { toDate: () => Date }).toDate === 'function'
+  ) {
     date = (ts as { toDate: () => Date }).toDate();
   } else if (typeof ts === 'string' || typeof ts === 'number') {
     date = new Date(ts);
@@ -85,7 +104,8 @@ export function formatMinutes(totalMinutes: number): string {
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function todayDateStr(): string {

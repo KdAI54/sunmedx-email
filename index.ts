@@ -48,6 +48,28 @@ export interface InboundQueueItem {
   receivedAt: string;
 }
 
+export interface BillingRecord {
+  uid: string;
+  planTier: 'starter' | 'pro' | 'team';
+  billingStatus: 'free' | 'active' | 'pending' | 'past_due' | 'cancelled';
+  razorpayCustomerId: string;
+  razorpaySubscriptionId: string;
+  razorpayPaymentId: string;
+  maxMailboxes: number;
+  maxCustomDomains: number;
+  maxDriveBytes: number;
+  updatedAt: string;
+}
+
+export interface ApprovedClaimRecord {
+  applicantEmail: string;
+  enquiryId: string;
+  planTier: 'starter' | 'pro' | 'team';
+  assignedEmail: string;
+  isCustomDomain: boolean;
+  updatedAt: string;
+}
+
 export interface Env {
   ASSETS: AssetFetcher;
   INBOUND_DO?: DurableObjectNamespace<InboundInboxDO>;
@@ -60,6 +82,11 @@ export interface Env {
   INBOUND_FORWARD_EMAIL?: string;
   INBOUND_WEBHOOK_SECRET?: string;
   BREVO_WEBHOOK_SECRET?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
+  RAZORPAY_PRO_PLAN_ID?: string;
+  RAZORPAY_TEAM_PLAN_ID?: string;
   APP_URL?: string;
   VITE_FIREBASE_API_KEY?: string;
   VITE_FIREBASE_AUTH_DOMAIN?: string;
@@ -140,7 +167,10 @@ async function getFirebasePublicKeys(): Promise<Array<JsonWebKey & { kid?: strin
 async function verifyFirebaseAuth(
   request: Request,
   env: Env
-): Promise<{ ok: true; uid: string; email: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; uid: string; email: string; emailVerified: boolean; rawToken: string }
+  | { ok: false; error: string }
+> {
   const authHeader = request.headers.get('authorization') || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = match?.[1]?.trim() || '';
@@ -164,6 +194,7 @@ async function verifyFirebaseAuth(
       exp?: number;
       sub?: string;
       email?: string;
+      email_verified?: boolean;
     };
 
     const projectId = (env.VITE_FIREBASE_PROJECT_ID || env.FIREBASE_PROJECT_ID || '').trim();
@@ -204,12 +235,138 @@ async function verifyFirebaseAuth(
       return { ok: false, error: 'Invalid token signature.' };
     }
 
-    return { ok: true, uid: payload.sub, email: payload.email || '' };
+    return {
+      ok: true,
+      uid: payload.sub,
+      email: (payload.email || '').trim().toLowerCase(),
+      emailVerified: Boolean(payload.email_verified),
+      rawToken: token,
+    };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to verify authentication token.',
     };
+  }
+}
+
+const BOOTSTRAP_ADMINS = ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'];
+
+const PLAN_LIMITS: Record<'starter' | 'pro' | 'team', { maxMailboxes: number; maxCustomDomains: number; maxDriveBytes: number; pricePaise: number; label: string }> = {
+  starter: { maxMailboxes: 1, maxCustomDomains: 0, maxDriveBytes: 500 * 1024 * 1024, pricePaise: 0, label: 'Starter' },
+  pro: { maxMailboxes: 5, maxCustomDomains: 1, maxDriveBytes: 10 * 1024 * 1024 * 1024, pricePaise: 49900, label: 'Pro Monthly' },
+  team: { maxMailboxes: 25, maxCustomDomains: 5, maxDriveBytes: 50 * 1024 * 1024 * 1024, pricePaise: 149900, label: 'Team / Clinic Monthly' },
+};
+
+function normalizeEmailAddress(raw: string): string {
+  const cleaned = raw.trim();
+  const angleMatch = cleaned.match(/<([^<>]+)>/);
+  return (angleMatch ? angleMatch[1] : cleaned).trim().toLowerCase();
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function computeHmacSha256Hex(message: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const rawKey = enc.encode(secret);
+  const keyBuf = new Uint8Array(new ArrayBuffer(rawKey.byteLength));
+  keyBuf.set(rawKey);
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    keyBuf,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const rawMsg = enc.encode(message);
+  const msgBuf = new Uint8Array(new ArrayBuffer(rawMsg.byteLength));
+  msgBuf.set(rawMsg);
+  const mac = await crypto.subtle.sign('HMAC', cryptoKey, msgBuf);
+  return Array.from(new Uint8Array(mac))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function checkCallerIsAdmin(
+  env: Env,
+  authCheck: { uid: string; email: string; emailVerified: boolean; rawToken: string }
+): Promise<boolean> {
+  if (!authCheck.emailVerified) return false;
+  if (BOOTSTRAP_ADMINS.includes(authCheck.email)) return true;
+  const projectId = (env.VITE_FIREBASE_PROJECT_ID || env.FIREBASE_PROJECT_ID || '').trim();
+  const dbId = (env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() || '(default)';
+  if (!projectId) return false;
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/admins/${encodeURIComponent(authCheck.uid)}`,
+      { headers: { Authorization: `Bearer ${authCheck.rawToken}` } }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchUserMailboxRoutes(
+  env: Env,
+  authCheck: { uid: string; rawToken: string }
+): Promise<Array<{ email: string; isCustomDomain: boolean }>> {
+  const projectId = (env.VITE_FIREBASE_PROJECT_ID || env.FIREBASE_PROJECT_ID || '').trim();
+  const dbId = (env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() || '(default)';
+  if (!projectId) return [];
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:runQuery`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authCheck.rawToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'mailboxRoutes' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'ownerUid' },
+                op: 'EQUAL',
+                value: { stringValue: authCheck.uid },
+              },
+            },
+            limit: 50,
+          },
+        }),
+      }
+    );
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<{
+      document?: {
+        fields?: {
+          email?: { stringValue?: string };
+          status?: { stringValue?: string };
+          isCustomDomain?: { booleanValue?: boolean };
+        };
+      };
+    }>;
+    const routes: Array<{ email: string; isCustomDomain: boolean }> = [];
+    for (const row of rows) {
+      const f = row.document?.fields;
+      const email = normalizeEmailAddress(f?.email?.stringValue || '');
+      const status = f?.status?.stringValue || 'active';
+      if (email && EMAIL_RE.test(email) && status === 'active') {
+        routes.push({ email, isCustomDomain: Boolean(f?.isCustomDomain?.booleanValue) });
+      }
+    }
+    return routes;
+  } catch {
+    return [];
   }
 }
 
@@ -227,7 +384,40 @@ export class InboundInboxDO extends DurableObject<Env> {
           body_text TEXT NOT NULL,
           is_spam INTEGER NOT NULL DEFAULT 0,
           received_at TEXT NOT NULL
-        )
+        );
+        CREATE TABLE IF NOT EXISTS route_registry (
+          email TEXT PRIMARY KEY,
+          owner_uid TEXT NOT NULL,
+          is_custom_domain INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS billing_ledger (
+          uid TEXT PRIMARY KEY,
+          plan_tier TEXT NOT NULL,
+          billing_status TEXT NOT NULL,
+          razorpay_subscription_id TEXT NOT NULL DEFAULT '',
+          razorpay_payment_id TEXT NOT NULL DEFAULT '',
+          razorpay_customer_id TEXT NOT NULL DEFAULT '',
+          max_mailboxes INTEGER NOT NULL DEFAULT 1,
+          max_custom_domains INTEGER NOT NULL DEFAULT 0,
+          max_drive_bytes INTEGER NOT NULL DEFAULT 524288000,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS approved_claims (
+          applicant_email TEXT PRIMARY KEY,
+          enquiry_id TEXT NOT NULL,
+          plan_tier TEXT NOT NULL,
+          assigned_email TEXT NOT NULL,
+          is_custom_domain INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS enquiry_payments (
+          enquiry_id TEXT PRIMARY KEY,
+          payment_link_id TEXT NOT NULL,
+          payment_id TEXT NOT NULL,
+          plan_tier TEXT NOT NULL,
+          paid_at TEXT NOT NULL
+        );
       `);
     });
   }
@@ -286,11 +476,169 @@ export class InboundInboxDO extends DurableObject<Env> {
     const row = this.ctx.storage.sql.exec('SELECT COUNT(*) AS cnt FROM inbound_emails').toArray()[0];
     return Number(row?.cnt || 0);
   }
+
+  async setRoute(email: string, ownerUid: string, isCustomDomain: boolean): Promise<void> {
+    const normalized = normalizeEmailAddress(email);
+    if (!normalized) return;
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO route_registry (email, owner_uid, is_custom_domain, updated_at)
+       VALUES (?, ?, ?, ?)`,
+      normalized,
+      ownerUid,
+      isCustomDomain ? 1 : 0,
+      new Date().toISOString()
+    );
+  }
+
+  async removeRoute(email: string): Promise<void> {
+    const normalized = normalizeEmailAddress(email);
+    if (!normalized) return;
+    this.ctx.storage.sql.exec('DELETE FROM route_registry WHERE email = ?', normalized);
+  }
+
+  async lookupRoute(email: string): Promise<{ ownerUid: string; isCustomDomain: boolean } | null> {
+    const normalized = normalizeEmailAddress(email);
+    if (!normalized) return null;
+    const rows = this.ctx.storage.sql
+      .exec('SELECT owner_uid, is_custom_domain FROM route_registry WHERE email = ? LIMIT 1', normalized)
+      .toArray();
+    if (!rows.length) return null;
+    return {
+      ownerUid: String(rows[0].owner_uid || ''),
+      isCustomDomain: Number(rows[0].is_custom_domain || 0) === 1,
+    };
+  }
+
+  async upsertBilling(record: BillingRecord): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO billing_ledger (
+        uid, plan_tier, billing_status, razorpay_subscription_id, razorpay_payment_id,
+        razorpay_customer_id, max_mailboxes, max_custom_domains, max_drive_bytes, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.uid,
+      record.planTier,
+      record.billingStatus,
+      record.razorpaySubscriptionId,
+      record.razorpayPaymentId,
+      record.razorpayCustomerId,
+      record.maxMailboxes,
+      record.maxCustomDomains,
+      record.maxDriveBytes,
+      record.updatedAt
+    );
+  }
+
+  async getBilling(uid: string): Promise<BillingRecord | null> {
+    const rows = this.ctx.storage.sql
+      .exec('SELECT * FROM billing_ledger WHERE uid = ? LIMIT 1', uid)
+      .toArray();
+    if (!rows.length) return null;
+    const r = rows[0];
+    return {
+      uid: String(r.uid || ''),
+      planTier: (String(r.plan_tier || 'starter') as BillingRecord['planTier']),
+      billingStatus: (String(r.billing_status || 'free') as BillingRecord['billingStatus']),
+      razorpaySubscriptionId: String(r.razorpay_subscription_id || ''),
+      razorpayPaymentId: String(r.razorpay_payment_id || ''),
+      razorpayCustomerId: String(r.razorpay_customer_id || ''),
+      maxMailboxes: Number(r.max_mailboxes || 1),
+      maxCustomDomains: Number(r.max_custom_domains || 0),
+      maxDriveBytes: Number(r.max_drive_bytes || 524288000),
+      updatedAt: String(r.updated_at || new Date().toISOString()),
+    };
+  }
+
+  async setApprovedClaim(claim: ApprovedClaimRecord): Promise<void> {
+    const email = normalizeEmailAddress(claim.applicantEmail);
+    if (!email) return;
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO approved_claims (applicant_email, enquiry_id, plan_tier, assigned_email, is_custom_domain, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      email,
+      claim.enquiryId,
+      claim.planTier,
+      normalizeEmailAddress(claim.assignedEmail),
+      claim.isCustomDomain ? 1 : 0,
+      claim.updatedAt
+    );
+  }
+
+  async consumeApprovedClaim(applicantEmail: string): Promise<ApprovedClaimRecord | null> {
+    const email = normalizeEmailAddress(applicantEmail);
+    if (!email) return null;
+    const rows = this.ctx.storage.sql
+      .exec('SELECT * FROM approved_claims WHERE applicant_email = ? LIMIT 1', email)
+      .toArray();
+    if (!rows.length) return null;
+    const r = rows[0];
+    this.ctx.storage.sql.exec('DELETE FROM approved_claims WHERE applicant_email = ?', email);
+    return {
+      applicantEmail: String(r.applicant_email || ''),
+      enquiryId: String(r.enquiry_id || ''),
+      planTier: (String(r.plan_tier || 'starter') as ApprovedClaimRecord['planTier']),
+      assignedEmail: String(r.assigned_email || ''),
+      isCustomDomain: Number(r.is_custom_domain || 0) === 1,
+      updatedAt: String(r.updated_at || new Date().toISOString()),
+    };
+  }
+
+  async recordEnquiryPayment(payment: {
+    enquiryId: string;
+    paymentLinkId: string;
+    paymentId: string;
+    planTier: string;
+    paidAt: string;
+  }): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO enquiry_payments (enquiry_id, payment_link_id, payment_id, plan_tier, paid_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      payment.enquiryId,
+      payment.paymentLinkId,
+      payment.paymentId,
+      payment.planTier,
+      payment.paidAt
+    );
+  }
+
+  async getEnquiryPayment(enquiryId: string): Promise<{
+    enquiryId: string;
+    paymentLinkId: string;
+    paymentId: string;
+    planTier: string;
+    paidAt: string;
+  } | null> {
+    const rows = this.ctx.storage.sql
+      .exec('SELECT * FROM enquiry_payments WHERE enquiry_id = ? LIMIT 1', enquiryId)
+      .toArray();
+    if (!rows.length) return null;
+    const r = rows[0];
+    return {
+      enquiryId: String(r.enquiry_id || ''),
+      paymentLinkId: String(r.payment_link_id || ''),
+      paymentId: String(r.payment_id || ''),
+      planTier: String(r.plan_tier || 'pro'),
+      paidAt: String(r.paid_at || ''),
+    };
+  }
 }
 
 function getInboundStub(env: Env): InboundInboxDO | null {
   if (!env.INBOUND_DO) return null;
   const id = env.INBOUND_DO.idFromName('sunmedx-primary-inbound');
+  return env.INBOUND_DO.get(id);
+}
+
+function getMailboxStub(env: Env, email: string): InboundInboxDO | null {
+  if (!env.INBOUND_DO) return null;
+  const normalized = normalizeEmailAddress(email);
+  if (!normalized) return getInboundStub(env);
+  const id = env.INBOUND_DO.idFromName(`mbox:${normalized}`);
+  return env.INBOUND_DO.get(id);
+}
+
+function getRegistryStub(env: Env): InboundInboxDO | null {
+  if (!env.INBOUND_DO) return null;
+  const id = env.INBOUND_DO.idFromName('sunmedx-route-registry');
   return env.INBOUND_DO.get(id);
 }
 
@@ -535,12 +883,15 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
     return Response.json({ ok: false, error: 'Valid fromEmail and toEmail are required.' }, { status: 400 });
   }
 
-  const stub = getInboundStub(env);
+  const toNormalized = normalizeEmailAddress(toEmail);
+  const registry = getRegistryStub(env);
+  const routeMatch = registry ? await registry.lookupRoute(toNormalized) : null;
+  const stub = routeMatch ? getMailboxStub(env, toNormalized) : getInboundStub(env);
   const item: InboundQueueItem = {
     id: crypto.randomUUID(),
     fromEmail,
     fromName,
-    toEmail,
+    toEmail: toNormalized,
     subject,
     bodyText: bodyText || '(Empty message body)',
     isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
@@ -557,7 +908,7 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
       id: item.id,
       acceptedAt: item.receivedAt,
       fromEmail,
-      toEmail,
+      toEmail: toNormalized,
       queued: Boolean(stub),
     },
     { status: 202 }
@@ -649,9 +1000,15 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const fullName = sanitizeStr(body.fullName, 100);
-    const email = sanitizeStr(body.email, 254);
+    const email = sanitizeStr(body.email, 254).toLowerCase();
     const phone = sanitizeStr(body.phone, 32);
-    const domain = sanitizeStr(body.domain || 'sunmedx.sbs', 120);
+    const domain = sanitizeStr(body.domain || 'mail.sunmedx.sbs', 120).toLowerCase();
+    const requestedPrefix = sanitizeStr(body.requestedPrefix || 'info', 64).toLowerCase();
+    const requestedTierRaw = sanitizeStr(body.requestedTier || 'pro', 16).toLowerCase();
+    const requestedTier = ['starter', 'pro', 'team'].includes(requestedTierRaw)
+      ? (requestedTierRaw as 'starter' | 'pro' | 'team')
+      : 'pro';
+    const notes = sanitizeStr(body.notes || '', 500);
     const experienceLevel = sanitizeStr(body.experienceLevel, 64);
     const qualification = sanitizeStr(body.qualification, 80);
 
@@ -662,17 +1019,56 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
       );
     }
 
+    const summaryText = [
+      `New Sunmedx Domain Onboarding Enquiry`,
+      `Applicant: ${fullName} <${email}>`,
+      `Phone: ${phone || 'Not provided'}`,
+      `Requested Mailbox: ${requestedPrefix}@${domain}`,
+      `Requested Plan Tier: ${PLAN_LIMITS[requestedTier].label}`,
+      notes ? `Notes: ${notes}` : '',
+      experienceLevel ? `Scale: ${experienceLevel}` : '',
+      qualification ? `Preferred Relay: ${qualification}` : '',
+      ``,
+      `Review and approve this request inside Admin Control -> Domain Enquiries.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    // Deliver instant notification into Super Admin Inbox queue
+    const adminInbox = getInboundStub(env);
+    if (adminInbox) {
+      await adminInbox.enqueueEmail({
+        id: crypto.randomUUID(),
+        fromEmail: email,
+        fromName: `${fullName} (Domain Enquiry)`,
+        toEmail: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs',
+        subject: `Domain Enquiry: ${requestedPrefix}@${domain} (${PLAN_LIMITS[requestedTier].label})`,
+        bodyText: summaryText,
+        isSpam: false,
+        receivedAt: new Date().toISOString(),
+      });
+    }
+
+    // Optional Cloudflare Email alert to verified admin destination
+    const adminAlertTarget = env.INBOUND_FORWARD_EMAIL?.trim() || '';
+    if (env.EMAIL && adminAlertTarget && EMAIL_RE.test(adminAlertTarget)) {
+      try {
+        await env.EMAIL.send({
+          to: adminAlertTarget,
+          from: {
+            email: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs',
+            name: 'Sunmedx Enquiries',
+          },
+          subject: `New Domain Enquiry: ${requestedPrefix}@${domain}`,
+          text: summaryText,
+        });
+      } catch (cfAlertErr) {
+        console.warn('Non-fatal Cloudflare enquiry alert error:', cfAlertErr);
+      }
+    }
+
     const brevoKey = env.BREVO_API_KEY?.trim() || '';
     const resendKey = env.RESEND_API_KEY?.trim() || '';
-    const summaryText = [
-      `New Sunmedx Workspace Enquiry`,
-      `Name: ${fullName}`,
-      `Email: ${email}`,
-      `Phone: ${phone || 'Not provided'}`,
-      `Target Domain: ${domain}`,
-      `Team / Experience: ${experienceLevel || 'Not specified'}`,
-      `Track / Role: ${qualification || 'Not specified'}`,
-    ].join('\n');
 
     if (brevoKey) {
       const senderEmail = env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
@@ -686,15 +1082,15 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         body: JSON.stringify({
           sender: { name: 'Sunmedx Email Portal', email: senderEmail },
           to: [{ email }],
-          subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
-          textContent: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+          subject: `Sunmedx Email Enquiry Received — ${domain}`,
+          textContent: `Hello ${fullName},\n\nThank you for submitting your custom email enquiry for ${requestedPrefix}@${domain}. Our admin team will review your request shortly.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
         }),
       });
       if (upstream.ok) {
         return Response.json({
           ok: true,
           mode: 'live',
-          detail: `Enquiry confirmed via Brevo to ${email}.`,
+          detail: `Enquiry submitted for review. Confirmation sent to ${email}.`,
         });
       }
     }
@@ -710,23 +1106,23 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         body: JSON.stringify({
           from: `Sunmedx Email Portal <${senderEmail}>`,
           to: [email],
-          subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
-          text: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+          subject: `Sunmedx Email Enquiry Received — ${domain}`,
+          text: `Hello ${fullName},\n\nThank you for submitting your custom email enquiry for ${requestedPrefix}@${domain}. Our admin team will review your request shortly.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
         }),
       });
       if (upstream.ok) {
         return Response.json({
           ok: true,
           mode: 'live',
-          detail: `Enquiry confirmed via Resend to ${email}.`,
+          detail: `Enquiry submitted for review. Confirmation sent to ${email}.`,
         });
       }
     }
 
     return Response.json({
       ok: true,
-      mode: 'sandbox',
-      detail: `Enquiry recorded for ${fullName} (${email}).`,
+      mode: env.EMAIL ? 'live' : 'sandbox',
+      detail: `Enquiry logged for manual review (${requestedPrefix}@${domain}).`,
     });
   } catch (err) {
     return Response.json(
@@ -734,6 +1130,46 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
       { status: 500 }
     );
   }
+}
+
+function getRazorpayBasicAuth(env: Env): string | null {
+  const keyId = env.RAZORPAY_KEY_ID?.trim() || '';
+  const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
+  if (!keyId || !keySecret) return null;
+  return btoa(`${keyId}:${keySecret}`);
+}
+
+async function resolveInboundPartitionsForCaller(
+  env: Env,
+  authCheck: { uid: string; email: string; emailVerified: boolean; rawToken: string }
+): Promise<{ isAdmin: boolean; stubs: InboundInboxDO[] }> {
+  const isAdmin = await checkCallerIsAdmin(env, authCheck);
+  const routes = await fetchUserMailboxRoutes(env, authCheck);
+  const registryStub = getRegistryStub(env);
+
+  const stubs: InboundInboxDO[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const r of routes) {
+    if (registryStub) {
+      await registryStub.setRoute(r.email, authCheck.uid, r.isCustomDomain);
+    }
+    const key = `mbox:${r.email}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      const stub = getMailboxStub(env, r.email);
+      if (stub) stubs.push(stub);
+    }
+  }
+
+  // Verified Super Admins also drain the unclaimed catch-all / admin alert queue
+  if (isAdmin && !seenKeys.has('catchall')) {
+    seenKeys.add('catchall');
+    const primary = getInboundStub(env);
+    if (primary) stubs.push(primary);
+  }
+
+  return { isAdmin, stubs };
 }
 
 export default {
@@ -784,8 +1220,492 @@ export default {
         cloudflareEmailConfigured: Boolean(env.EMAIL),
         inboundWebhookConfigured: Boolean(env.INBOUND_DO || env.INBOUND_WEBHOOK_SECRET?.trim()),
         brevoWebhookConfigured: Boolean(env.BREVO_WEBHOOK_SECRET?.trim()),
+        razorpayConfigured: Boolean(env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim()),
         appUrl: env.APP_URL || '',
       });
+    }
+
+    if (url.pathname === '/api/billing/status' && request.method === 'GET') {
+      const razorpayConfigured = Boolean(
+        env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim()
+      );
+      return Response.json({
+        razorpayConfigured,
+        proPlanConfigured: Boolean(env.RAZORPAY_PRO_PLAN_ID?.trim()),
+        teamPlanConfigured: Boolean(env.RAZORPAY_TEAM_PLAN_ID?.trim()),
+        mode: razorpayConfigured ? 'live' : 'sandbox',
+      });
+    }
+
+    if (url.pathname === '/api/billing/me' && request.method === 'GET') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const registry = getRegistryStub(env);
+      const billing = registry ? await registry.getBilling(authCheck.uid) : null;
+      return Response.json({ ok: true, billing });
+    }
+
+    if (url.pathname === '/api/billing/create-subscription' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+      if (planTier !== 'pro' && planTier !== 'team') {
+        return Response.json({ ok: false, error: 'Select Pro or Team plan to subscribe.' }, { status: 400 });
+      }
+
+      const basicAuth = getRazorpayBasicAuth(env);
+      if (!basicAuth) {
+        return Response.json({
+          ok: true,
+          mode: 'sandbox',
+          detail:
+            'Razorpay API keys are not configured yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Cloudflare Secrets to enable live checkout.',
+        });
+      }
+
+      const planId =
+        planTier === 'team' ? env.RAZORPAY_TEAM_PLAN_ID?.trim() : env.RAZORPAY_PRO_PLAN_ID?.trim();
+      const appUrl = (env.APP_URL || url.origin).replace(/\/+$/, '');
+
+      try {
+        if (planId) {
+          const rzpRes = await fetch('https://api.razorpay.com/v1/subscriptions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Basic ${basicAuth}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              plan_id: planId,
+              total_count: 120,
+              customer_notify: 1,
+              notes: {
+                uid: authCheck.uid,
+                email: authCheck.email,
+                planTier,
+              },
+            }),
+          });
+          const payload = (await rzpRes.json().catch(() => ({}))) as {
+            id?: string;
+            short_url?: string;
+            error?: { description?: string };
+          };
+          if (!rzpRes.ok || !payload.id) {
+            return Response.json(
+              {
+                ok: false,
+                error: payload.error?.description || 'Razorpay subscription creation failed.',
+              },
+              { status: 502 }
+            );
+          }
+          return Response.json({
+            ok: true,
+            mode: 'live',
+            kind: 'subscription',
+            subscriptionId: payload.id,
+            shortUrl: payload.short_url || '',
+            keyId: env.RAZORPAY_KEY_ID?.trim() || '',
+          });
+        }
+
+        // Fallback to Razorpay Payment Link when Plan IDs are omitted
+        const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${basicAuth}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: PLAN_LIMITS[planTier].pricePaise,
+            currency: 'INR',
+            accept_partial: false,
+            description: `Sunmedx Email — ${PLAN_LIMITS[planTier].label}`,
+            customer: {
+              email: authCheck.email || undefined,
+            },
+            notify: { sms: false, email: true },
+            callback_url: `${appUrl}/`,
+            callback_method: 'get',
+            notes: {
+              uid: authCheck.uid,
+              email: authCheck.email,
+              planTier,
+              source: 'workspace_upgrade',
+            },
+          }),
+        });
+        const payload = (await rzpRes.json().catch(() => ({}))) as {
+          id?: string;
+          short_url?: string;
+          error?: { description?: string };
+        };
+        if (!rzpRes.ok || !payload.id) {
+          return Response.json(
+            { ok: false, error: payload.error?.description || 'Razorpay payment link failed.' },
+            { status: 502 }
+          );
+        }
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          kind: 'payment_link',
+          paymentLinkId: payload.id,
+          shortUrl: payload.short_url || '',
+        });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: err instanceof Error ? err.message : 'Razorpay API error.' },
+          { status: 502 }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/billing/create-payment-link' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      if (!isAdmin) {
+        return Response.json({ ok: false, error: 'Admin privileges required.' }, { status: 403 });
+      }
+
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const enquiryId = sanitizeStr(body.enquiryId, 128);
+      const applicantName = sanitizeStr(body.applicantName, 100);
+      const applicantEmail = sanitizeStr(body.applicantEmail, 254).toLowerCase();
+      const requestedDomain = sanitizeStr(body.requestedDomain, 120).toLowerCase();
+      const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+      if (!enquiryId || !EMAIL_RE.test(applicantEmail) || (planTier !== 'pro' && planTier !== 'team')) {
+        return Response.json(
+          { ok: false, error: 'Valid enquiryId, applicantEmail, and paid planTier are required.' },
+          { status: 400 }
+        );
+      }
+
+      const basicAuth = getRazorpayBasicAuth(env);
+      const appUrl = (env.APP_URL || url.origin).replace(/\/+$/, '');
+
+      if (!basicAuth) {
+        return Response.json({
+          ok: true,
+          mode: 'sandbox',
+          paymentLinkId: `rzp_test_plink_${enquiryId.slice(0, 16)}`,
+          shortUrl: `${appUrl}/?billing=sandbox_preview&enquiry=${encodeURIComponent(enquiryId)}`,
+          detail:
+            'Razorpay keys not configured yet; generated sandbox preview link for enquiry workflow testing.',
+        });
+      }
+
+      try {
+        const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${basicAuth}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: PLAN_LIMITS[planTier].pricePaise,
+            currency: 'INR',
+            accept_partial: false,
+            description: `Sunmedx Custom Domain (${requestedDomain}) — ${PLAN_LIMITS[planTier].label}`,
+            customer: {
+              name: applicantName || undefined,
+              email: applicantEmail,
+            },
+            notify: { sms: false, email: true },
+            callback_url: `${appUrl}/`,
+            callback_method: 'get',
+            notes: {
+              enquiryId,
+              applicantEmail,
+              requestedDomain,
+              planTier,
+              source: 'domain_enquiry',
+            },
+          }),
+        });
+        const payload = (await rzpRes.json().catch(() => ({}))) as {
+          id?: string;
+          short_url?: string;
+          error?: { description?: string };
+        };
+        if (!rzpRes.ok || !payload.id) {
+          return Response.json(
+            { ok: false, error: payload.error?.description || 'Failed to create Razorpay payment link.' },
+            { status: 502 }
+          );
+        }
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          paymentLinkId: payload.id,
+          shortUrl: payload.short_url || '',
+        });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: err instanceof Error ? err.message : 'Razorpay link request failed.' },
+          { status: 502 }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/billing/confirm' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+      const razorpayPaymentId = sanitizeStr(body.razorpay_payment_id, 120);
+      const razorpaySubscriptionId = sanitizeStr(body.razorpay_subscription_id, 120);
+      const paymentLinkId = sanitizeStr(body.razorpay_payment_link_id, 120);
+      const paymentLinkRefId = sanitizeStr(body.razorpay_payment_link_reference_id, 120);
+      const paymentLinkStatus = sanitizeStr(body.razorpay_payment_link_status, 40);
+      const razorpaySignature = sanitizeStr(body.razorpay_signature, 200);
+
+      if (planTier !== 'pro' && planTier !== 'team') {
+        return Response.json({ ok: false, error: 'Invalid planTier.' }, { status: 400 });
+      }
+      if (!keySecret || !razorpayPaymentId || !razorpaySignature) {
+        return Response.json(
+          { ok: false, error: 'Missing Razorpay verification fields or server secret.' },
+          { status: 400 }
+        );
+      }
+
+      const payloadToSign = paymentLinkId
+        ? `${paymentLinkId}|${paymentLinkRefId}|${paymentLinkStatus}|${razorpayPaymentId}`
+        : `${razorpayPaymentId}|${razorpaySubscriptionId}`;
+      const expectedSig = await computeHmacSha256Hex(payloadToSign, keySecret);
+      if (!timingSafeEqualStr(expectedSig.toLowerCase(), razorpaySignature.toLowerCase())) {
+        return Response.json({ ok: false, error: 'Invalid Razorpay signature.' }, { status: 403 });
+      }
+
+      const limits = PLAN_LIMITS[planTier];
+      const record: BillingRecord = {
+        uid: authCheck.uid,
+        planTier,
+        billingStatus: 'active',
+        razorpayCustomerId: '',
+        razorpaySubscriptionId: razorpaySubscriptionId || paymentLinkId,
+        razorpayPaymentId,
+        maxMailboxes: limits.maxMailboxes,
+        maxCustomDomains: limits.maxCustomDomains,
+        maxDriveBytes: limits.maxDriveBytes,
+        updatedAt: new Date().toISOString(),
+      };
+      const registry = getRegistryStub(env);
+      if (registry) {
+        await registry.upsertBilling(record);
+      }
+      return Response.json({ ok: true, billing: record });
+    }
+
+    if (url.pathname === '/api/admin/enquiries/register-claim' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      if (!isAdmin) {
+        return Response.json({ ok: false, error: 'Admin privileges required.' }, { status: 403 });
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const applicantEmail = normalizeEmailAddress(sanitizeStr(body.applicantEmail, 254));
+      const enquiryId = sanitizeStr(body.enquiryId, 128);
+      const planTier = sanitizeStr(body.planTier, 16) as 'starter' | 'pro' | 'team';
+      const assignedEmail = normalizeEmailAddress(sanitizeStr(body.assignedEmail, 254));
+      const isCustomDomain = Boolean(body.isCustomDomain);
+      const targetUid = sanitizeStr(body.targetUid, 128);
+
+      if (!EMAIL_RE.test(applicantEmail) || !EMAIL_RE.test(assignedEmail) || !PLAN_LIMITS[planTier]) {
+        return Response.json({ ok: false, error: 'Invalid claim payload.' }, { status: 400 });
+      }
+
+      const registry = getRegistryStub(env);
+      if (registry) {
+        if (targetUid) {
+          await registry.setRoute(assignedEmail, targetUid, isCustomDomain);
+          const limits = PLAN_LIMITS[planTier];
+          await registry.upsertBilling({
+            uid: targetUid,
+            planTier,
+            billingStatus: planTier === 'starter' ? 'free' : 'active',
+            razorpayCustomerId: '',
+            razorpaySubscriptionId: '',
+            razorpayPaymentId: '',
+            maxMailboxes: limits.maxMailboxes,
+            maxCustomDomains: limits.maxCustomDomains,
+            maxDriveBytes: limits.maxDriveBytes,
+            updatedAt: new Date().toISOString(),
+          });
+        } else {
+          await registry.setApprovedClaim({
+            applicantEmail,
+            enquiryId,
+            planTier,
+            assignedEmail,
+            isCustomDomain,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/api/billing/claim-approved' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok || !authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 401 });
+      }
+      const registry = getRegistryStub(env);
+      if (!registry) {
+        return Response.json({ ok: true, claimed: null });
+      }
+      const claim = await registry.consumeApprovedClaim(authCheck.email);
+      if (!claim) {
+        return Response.json({ ok: true, claimed: null });
+      }
+      const limits = PLAN_LIMITS[claim.planTier];
+      const billing: BillingRecord = {
+        uid: authCheck.uid,
+        planTier: claim.planTier,
+        billingStatus: claim.planTier === 'starter' ? 'free' : 'active',
+        razorpayCustomerId: '',
+        razorpaySubscriptionId: '',
+        razorpayPaymentId: '',
+        maxMailboxes: limits.maxMailboxes,
+        maxCustomDomains: limits.maxCustomDomains,
+        maxDriveBytes: limits.maxDriveBytes,
+        updatedAt: new Date().toISOString(),
+      };
+      await registry.upsertBilling(billing);
+      await registry.setRoute(claim.assignedEmail, authCheck.uid, claim.isCustomDomain);
+      return Response.json({ ok: true, claimed: claim, billing });
+    }
+
+    if (url.pathname === '/api/webhooks/razorpay' && request.method === 'POST') {
+      const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
+      const signature = request.headers.get('X-Razorpay-Signature')?.trim() || '';
+      if (!webhookSecret || !signature) {
+        return Response.json({ ok: false, error: 'Missing webhook secret or signature.' }, { status: 400 });
+      }
+
+      const rawBody = await request.text();
+      const expected = await computeHmacSha256Hex(rawBody, webhookSecret);
+      if (!timingSafeEqualStr(expected.toLowerCase(), signature.toLowerCase())) {
+        return Response.json({ ok: false, error: 'Invalid Razorpay signature.' }, { status: 400 });
+      }
+
+      const evt = JSON.parse(rawBody) as {
+        event?: string;
+        payload?: {
+          subscription?: { entity?: { id?: string; customer_id?: string; notes?: Record<string, string> } };
+          payment?: { entity?: { id?: string; notes?: Record<string, string> } };
+          payment_link?: { entity?: { id?: string; notes?: Record<string, string> } };
+        };
+      };
+
+      const registry = getRegistryStub(env);
+      const eventName = evt.event || '';
+      const subEntity = evt.payload?.subscription?.entity;
+      const payEntity = evt.payload?.payment?.entity;
+      const plinkEntity = evt.payload?.payment_link?.entity;
+      const notes = subEntity?.notes || plinkEntity?.notes || payEntity?.notes || {};
+
+      if (registry) {
+        const targetUid = sanitizeStr(notes.uid, 128);
+        const tierRaw = sanitizeStr(notes.planTier, 16);
+        const planTier = tierRaw === 'team' ? 'team' : 'pro';
+        const limits = PLAN_LIMITS[planTier];
+
+        if (targetUid && (eventName === 'subscription.activated' || eventName === 'subscription.charged' || eventName === 'payment_link.paid')) {
+          await registry.upsertBilling({
+            uid: targetUid,
+            planTier,
+            billingStatus: 'active',
+            razorpayCustomerId: sanitizeStr(subEntity?.customer_id || '', 120),
+            razorpaySubscriptionId: sanitizeStr(subEntity?.id || plinkEntity?.id || '', 120),
+            razorpayPaymentId: sanitizeStr(payEntity?.id || '', 120),
+            maxMailboxes: limits.maxMailboxes,
+            maxCustomDomains: limits.maxCustomDomains,
+            maxDriveBytes: limits.maxDriveBytes,
+            updatedAt: new Date().toISOString(),
+          });
+        } else if (targetUid && (eventName === 'subscription.cancelled' || eventName === 'subscription.halted')) {
+          const starter = PLAN_LIMITS.starter;
+          await registry.upsertBilling({
+            uid: targetUid,
+            planTier: 'starter',
+            billingStatus: eventName === 'subscription.halted' ? 'past_due' : 'cancelled',
+            razorpayCustomerId: sanitizeStr(subEntity?.customer_id || '', 120),
+            razorpaySubscriptionId: sanitizeStr(subEntity?.id || '', 120),
+            razorpayPaymentId: sanitizeStr(payEntity?.id || '', 120),
+            maxMailboxes: starter.maxMailboxes,
+            maxCustomDomains: starter.maxCustomDomains,
+            maxDriveBytes: starter.maxDriveBytes,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+
+        const enquiryId = sanitizeStr(notes.enquiryId, 128);
+        if (enquiryId && eventName === 'payment_link.paid') {
+          await registry.recordEnquiryPayment({
+            enquiryId,
+            paymentLinkId: sanitizeStr(plinkEntity?.id || '', 120),
+            paymentId: sanitizeStr(payEntity?.id || '', 120),
+            planTier,
+            paidAt: new Date().toISOString(),
+          });
+        }
+      }
+
+      return Response.json({ status: 'ok' });
+    }
+
+    if (url.pathname === '/api/mailbox/sync-route' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const action = sanitizeStr(body.action || 'register', 16);
+      const email = normalizeEmailAddress(sanitizeStr(body.email, 254));
+      if (!EMAIL_RE.test(email)) {
+        return Response.json({ ok: false, error: 'Valid email is required.' }, { status: 400 });
+      }
+
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      const owned = await fetchUserMailboxRoutes(env, authCheck);
+      const isOwnedByCaller = owned.some((r) => r.email === email);
+      if (!isAdmin && !isOwnedByCaller) {
+        return Response.json(
+          { ok: false, error: 'Address is not owned by this user in Firestore.' },
+          { status: 403 }
+        );
+      }
+
+      const registry = getRegistryStub(env);
+      if (registry) {
+        if (action === 'remove') {
+          await registry.removeRoute(email);
+        } else {
+          const targetOwnerUid = isAdmin && typeof body.ownerUid === 'string' && body.ownerUid.trim()
+            ? body.ownerUid.trim()
+            : authCheck.uid;
+          await registry.setRoute(email, targetOwnerUid, Boolean(body.isCustomDomain));
+        }
+      }
+      return Response.json({ ok: true });
     }
 
     if (url.pathname === '/api/mail/send' && request.method === 'POST') {
@@ -848,7 +1768,7 @@ export default {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const fromEmail = sanitizeStr(body.fromEmail || 'referrals@partnerclinic.org', 254);
       const fromName = sanitizeStr(body.fromName || 'Partner Referral Desk', 100);
-      const toEmail = sanitizeStr(body.toEmail, 254);
+      const toEmail = normalizeEmailAddress(sanitizeStr(body.toEmail, 254));
       const subject = sanitizeStr(body.subject || 'Inbound Test', 240);
       const bodyText = sanitizeStr(body.bodyText || '', 50000);
 
@@ -856,8 +1776,10 @@ export default {
         return Response.json({ ok: false, error: 'Valid fromEmail and toEmail are required.' }, { status: 400 });
       }
 
-      const stub = getInboundStub(env);
-      if (!stub) {
+      const registry = getRegistryStub(env);
+      const routeMatch = registry ? await registry.lookupRoute(toEmail) : null;
+      const targetStub = routeMatch ? getMailboxStub(env, toEmail) : getInboundStub(env);
+      if (!targetStub) {
         return Response.json(
           { ok: false, error: 'INBOUND_DO Durable Object binding is not active on this Worker.' },
           { status: 500 }
@@ -873,7 +1795,7 @@ export default {
         isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
         receivedAt: new Date().toISOString(),
       };
-      await stub.enqueueEmail(item);
+      await targetStub.enqueueEmail(item);
       return Response.json({ ok: true, id: item.id, queued: true }, { status: 202 });
     }
 
@@ -882,12 +1804,16 @@ export default {
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error, events: [] }, { status: 401 });
       }
-      const stub = getInboundStub(env);
-      if (!stub) {
+      const { stubs } = await resolveInboundPartitionsForCaller(env, authCheck);
+      if (!stubs.length) {
         return Response.json({ events: [] });
       }
-      const events = await stub.listEvents();
-      return Response.json({ events });
+      const lists = await Promise.all(stubs.map((s) => s.listEvents()));
+      const merged = lists
+        .flat()
+        .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+        .slice(0, 60);
+      return Response.json({ events: merged });
     }
 
     if (url.pathname === '/api/webhooks/inbound-events/ack' && request.method === 'POST') {
@@ -895,15 +1821,16 @@ export default {
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
       }
-      const stub = getInboundStub(env);
-      if (!stub) {
+      const { stubs } = await resolveInboundPartitionsForCaller(env, authCheck);
+      if (!stubs.length) {
         return Response.json({ ok: true, remaining: 0 });
       }
       const body = (await request.json().catch(() => ({}))) as { ids?: unknown };
       const ids = Array.isArray(body.ids)
         ? body.ids.filter((id): id is string => typeof id === 'string')
         : [];
-      const remaining = await stub.ackEvents(ids);
+      const counts = await Promise.all(stubs.map((s) => s.ackEvents(ids)));
+      const remaining = counts.reduce((sum, c) => sum + c, 0);
       return Response.json({ ok: true, remaining });
     }
 
@@ -913,7 +1840,7 @@ export default {
   async email(message: InboundEmailMessage, env: Env): Promise<void> {
     let fromEmail = sanitizeStr(message.from, 254);
     let fromName = fromEmail.split('@')[0] || 'External Sender';
-    const toEmail = sanitizeStr(message.to, 254);
+    const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'info@mail.sunmedx.sbs';
     let subject = sanitizeStr(message.headers?.get('subject') || '(No Subject)', 240);
     let bodyText = '';
 
@@ -943,13 +1870,16 @@ export default {
       bodyText = `(Inbound message received from ${fromEmail || 'unknown sender'})`;
     }
 
-    const stub = getInboundStub(env);
-    if (stub) {
-      await stub.enqueueEmail({
+    const registry = getRegistryStub(env);
+    const routeMatch = registry ? await registry.lookupRoute(toEmail) : null;
+    const targetStub = routeMatch ? getMailboxStub(env, toEmail) : getInboundStub(env);
+
+    if (targetStub) {
+      await targetStub.enqueueEmail({
         id: crypto.randomUUID(),
         fromEmail: fromEmail || 'unknown@sender.invalid',
         fromName: fromName || 'External Sender',
-        toEmail: toEmail || 'info@mail.sunmedx.sbs',
+        toEmail,
         subject: subject || '(No Subject)',
         bodyText,
         isSpam: detectInboundSpam(message.headers, subject),
@@ -959,6 +1889,7 @@ export default {
 
     const forwardTarget = env.INBOUND_FORWARD_EMAIL?.trim() || '';
     if (
+      !routeMatch &&
       forwardTarget &&
       EMAIL_RE.test(forwardTarget) &&
       forwardTarget.toLowerCase() !== toEmail.toLowerCase()

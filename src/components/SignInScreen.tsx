@@ -13,7 +13,9 @@ import {
 } from 'firebase/auth';
 import { CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import { PRIMARY_ADMIN_EMAIL, PRIMARY_OWNER_NAME, submitWorkspaceEnquiry } from '../lib/workspaceService';
+import { PLAN_CATALOG } from '../lib/plans';
+import { PRIMARY_ADMIN_EMAIL, PRIMARY_OWNER_NAME, submitDomainEnquiryDoc } from '../lib/workspaceService';
+import type { PlanTier } from '../types/workspace';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SunmedxLogo } from './SunmedxLogo';
@@ -164,6 +166,9 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [domain, setDomain] = useState('mail.sunmedx.sbs');
+  const [requestedPrefix, setRequestedPrefix] = useState('info');
+  const [requestedTier, setRequestedTier] = useState<PlanTier>('pro');
+  const [notes, setNotes] = useState('');
   const [experienceLevel, setExperienceLevel] = useState('');
   const [qualification, setQualification] = useState('');
   const [submittingEnquiry, setSubmittingEnquiry] = useState(false);
@@ -310,11 +315,14 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
     setSubmittingEnquiry(true);
     setEnquiryStatus(null);
     try {
-      const res = await submitWorkspaceEnquiry({
+      const res = await submitDomainEnquiryDoc({
         fullName,
         email,
         phone,
-        domain,
+        requestedDomain: domain,
+        requestedPrefix,
+        requestedTier,
+        notes,
         experienceLevel,
         qualification,
       });
@@ -327,15 +335,18 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       }
       setEnquiryStatus({
         tone: 'success',
-        text: res.detail || 'Thank you. Your domain enquiry has been received.',
+        text:
+          res.detail ||
+          'Enquiry received. Our team will review your request and send your onboarding link or provisioning update.',
       });
       setFullName('');
       setEmail('');
       setPhone('');
-    } catch {
+      setNotes('');
+    } catch (err) {
       setEnquiryStatus({
         tone: 'error',
-        text: 'Network error while submitting enquiry.',
+        text: err instanceof Error ? err.message : 'Unable to submit domain enquiry.',
       });
     } finally {
       setSubmittingEnquiry(false);
@@ -829,15 +840,58 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Desired Address Prefix *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={requestedPrefix}
+                    onChange={(e) => setRequestedPrefix(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+                    placeholder="clinic"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 focus:outline-none focus:border-[#211D70]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Domain *</label>
+                  <input
+                    type="text"
+                    required
+                    value={domain}
+                    onChange={(e) => setDomain(e.target.value.trim().toLowerCase())}
+                    placeholder="mail.sunmedx.sbs or clinic.com"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 focus:outline-none focus:border-[#211D70]"
+                  />
+                </div>
+              </div>
+
+              <div className="px-3 py-2 bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2">
+                <span>Requested Mailbox:</span>
+                <span className="font-mono font-semibold text-[#211D70]">
+                  {(requestedPrefix || 'info')}@{(domain || 'mail.sunmedx.sbs')}
+                </span>
+              </div>
+
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Domain</label>
-                <input
-                  type="text"
-                  value={domain}
-                  onChange={(e) => setDomain(e.target.value)}
-                  placeholder="mail.sunmedx.sbs"
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 focus:outline-none focus:border-[#211D70]"
-                />
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Subscription Plan
+                </label>
+                <select
+                  value={requestedTier}
+                  onChange={(e) => setRequestedTier(e.target.value as PlanTier)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 bg-white focus:outline-none focus:border-[#211D70]"
+                >
+                  {Object.values(PLAN_CATALOG).map((plan) => (
+                    <option key={plan.id} value={plan.id}>
+                      {plan.name} — {plan.priceDisplay}
+                      {plan.priceMonthlyInr > 0 ? '/mo' : ''} ({plan.maxMailboxes} mailbox
+                      {plan.maxMailboxes > 1 ? 'es' : ''}, {plan.maxCustomDomains} custom domain
+                      {plan.maxCustomDomains === 1 ? '' : 's'})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -862,6 +916,24 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                   <option value="Resend + Cloudflare">Resend + Cloudflare</option>
                 </select>
               </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Notes for Admin Review
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Share clinic/team details or custom DNS requirements..."
+                  className="w-full px-3 py-2 text-xs border border-slate-200 focus:outline-none focus:border-[#211D70]"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Submissions are held for manual review by a Sunmedx Administrator before domain provisioning or billing activation.
+              </p>
 
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button

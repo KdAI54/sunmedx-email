@@ -1,4 +1,15 @@
-export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'admin';
+export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'billing' | 'admin';
+
+export type PlanTier = 'starter' | 'pro' | 'team';
+
+export type BillingStatus = 'free' | 'active' | 'pending' | 'past_due' | 'cancelled';
+
+export type EnquiryStatus =
+  | 'pending_review'
+  | 'awaiting_payment'
+  | 'approved'
+  | 'provisioned'
+  | 'rejected';
 
 export type MailFolder = 'inbox' | 'starred' | 'sent' | 'drafts' | 'spam' | 'archive' | 'trash';
 
@@ -20,6 +31,54 @@ export interface UserProfile {
   activeDomain: string;
   senderLocalPart: string;
   timezone: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MailboxRoute {
+  id: string;
+  email: string;
+  domainName: string;
+  localPart: string;
+  ownerUid: string;
+  ownerEmail: string;
+  isCustomDomain: boolean;
+  status: 'active' | 'suspended';
+  assignedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DomainEnquiry {
+  id: string;
+  applicantName: string;
+  applicantEmail: string;
+  phone: string;
+  requestedDomain: string;
+  requestedPrefix: string;
+  requestedTier: PlanTier;
+  notes: string;
+  status: EnquiryStatus;
+  adminNotes: string;
+  razorpayPaymentLinkUrl: string;
+  razorpayPaymentLinkId: string;
+  assignedUid: string;
+  reviewedBy: string;
+  reviewedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WorkspaceSubscription {
+  uid: string;
+  planTier: PlanTier;
+  billingStatus: BillingStatus;
+  razorpayCustomerId: string;
+  razorpaySubscriptionId: string;
+  razorpayPaymentId: string;
+  maxMailboxes: number;
+  maxCustomDomains: number;
+  maxDriveBytes: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -171,7 +230,15 @@ export interface MailServerStatus {
   cloudflareEmailConfigured?: boolean;
   inboundWebhookConfigured: boolean;
   brevoWebhookConfigured?: boolean;
+  razorpayConfigured?: boolean;
   appUrl: string;
+}
+
+export interface BillingServerStatus {
+  razorpayConfigured: boolean;
+  proPlanConfigured: boolean;
+  teamPlanConfigured: boolean;
+  mode: 'live' | 'sandbox';
 }
 
 export interface ToastNotice {

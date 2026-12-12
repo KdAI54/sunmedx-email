@@ -1,42 +1,63 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  CreditCard,
+  ExternalLink,
   Globe,
+  Inbox,
   MailCheck,
   Plus,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   Trash2,
   UserPlus,
+  Users,
   Webhook,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { PLAN_CATALOG } from '../lib/plans';
 import {
+  claimSharedMailboxRoute,
+  createAdminEnquiryPaymentLink,
   deleteDomainConfig,
+  deleteMailboxRoute,
   dispatchMailViaApi,
+  fetchAllUsersAdmin,
   grantAdminAccess,
   PRIMARY_ADMIN_EMAIL,
   PRIMARY_OWNER_NAME,
+  provisionEnquiryWorkspace,
   recordDeliveryLog,
   revokeAdminAccess,
   saveDomainConfig,
   syncBrevoEventsToFirestore,
+  toggleMailboxRouteStatus,
+  updateDomainEnquiryAdmin,
+  updateUserSubscriptionAdmin,
   updateWorkspaceProfile,
 } from '../lib/workspaceService';
 import { formatBytes, formatTimestamp, randomId, REGEX } from '../lib/validators';
 import type {
   AdminUser,
+  BillingServerStatus,
+  BillingStatus,
   BookingRequest,
   CalendarEvent,
   DeliveryLog,
   DomainConfig,
+  DomainEnquiry,
   DriveFile,
+  EnquiryStatus,
+  MailboxRoute,
   MailMessage,
   MailServerStatus,
   OutboundProvider,
+  PlanTier,
   UserProfile,
+  WorkspaceSubscription,
 } from '../types/workspace';
 
 interface AdminDashboardViewProps {
@@ -48,11 +69,25 @@ interface AdminDashboardViewProps {
   driveFiles: DriveFile[];
   deliveryLogs: DeliveryLog[];
   admins: AdminUser[];
+  mailboxRoutes: MailboxRoute[];
+  enquiries: DomainEnquiry[];
+  subscription: WorkspaceSubscription;
+  billingStatus: BillingServerStatus;
   isAdmin: boolean;
   serverStatus: MailServerStatus;
   onSyncInbound: () => Promise<void>;
+  onRefreshBilling: () => Promise<void>;
   onNotify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }
+
+type AdminTab =
+  | 'providers'
+  | 'domains'
+  | 'enquiries'
+  | 'plans'
+  | 'cloudflare'
+  | 'logs'
+  | 'access';
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   profile,
@@ -63,15 +98,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   driveFiles,
   deliveryLogs,
   admins,
+  mailboxRoutes,
+  enquiries,
+  subscription,
+  billingStatus,
   isAdmin,
   serverStatus,
   onSyncInbound,
+  onRefreshBilling,
   onNotify,
 }) => {
   const primaryDomain = domains[0];
-  const [activeTab, setActiveTab] = useState<'providers' | 'domains' | 'logs' | 'cloudflare' | 'access'>(
-    'providers'
-  );
+  const [activeTab, setActiveTab] = useState<AdminTab>('providers');
 
   // Domain settings form
   const [domainName, setDomainName] = useState(
@@ -113,6 +151,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'admin' | 'super_admin'>('admin');
   const [savingAdmin, setSavingAdmin] = useState(false);
+
+  // Users roster + Domain Enquiries + Subscriber Routes
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [enquiryFilter, setEnquiryFilter] = useState<'all' | EnquiryStatus>('all');
+  const [enquirySearch, setEnquirySearch] = useState('');
+  const [selectedEnquiryId, setSelectedEnquiryId] = useState<string>('');
+  const [editPrefix, setEditPrefix] = useState('');
+  const [editDomain, setEditDomain] = useState('');
+  const [editTier, setEditTier] = useState<PlanTier>('pro');
+  const [editAssignedUid, setEditAssignedUid] = useState('');
+  const [editAdminNotes, setEditAdminNotes] = useState('');
+  const [enquiryBusy, setEnquiryBusy] = useState(false);
+
+  // Manual Subscriber Plan & Route assignment state
+  const [planTargetUid, setPlanTargetUid] = useState('');
+  const [planTargetTier, setPlanTargetTier] = useState<PlanTier>('pro');
+  const [planTargetStatus, setPlanTargetStatus] = useState<BillingStatus>('active');
+  const [savingUserPlan, setSavingUserPlan] = useState(false);
+
+  const [routeEmail, setRouteEmail] = useState('');
+  const [routeOwnerUid, setRouteOwnerUid] = useState('');
+  const [savingManualRoute, setSavingManualRoute] = useState(false);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -179,11 +240,76 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    setLoadingUsers(true);
+    fetchAllUsersAdmin()
+      .then((list) => {
+        setUsersList(list);
+        if (!planTargetUid && list[0]) {
+          setPlanTargetUid(list[0].uid);
+          setRouteOwnerUid(list[0].uid);
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      })
+      .finally(() => setLoadingUsers(false));
+  }, [isAdmin, planTargetUid]);
+
+  const selectedEnquiry = useMemo(
+    () => enquiries.find((e) => e.id === selectedEnquiryId) || enquiries[0] || null,
+    [enquiries, selectedEnquiryId]
+  );
+
+  useEffect(() => {
+    if (!selectedEnquiry) return;
+    setEditPrefix(selectedEnquiry.requestedPrefix);
+    setEditDomain(selectedEnquiry.requestedDomain);
+    setEditTier(selectedEnquiry.requestedTier);
+    setEditAdminNotes(selectedEnquiry.adminNotes || '');
+    const matchedUser = usersList.find(
+      (u) => u.email.toLowerCase() === selectedEnquiry.applicantEmail.toLowerCase()
+    );
+    setEditAssignedUid(selectedEnquiry.assignedUid || matchedUser?.uid || '');
+  }, [selectedEnquiry, usersList]);
+
+  const filteredEnquiries = useMemo(() => {
+    const q = enquirySearch.trim().toLowerCase();
+    return enquiries.filter((item) => {
+      if (enquiryFilter !== 'all' && item.status !== enquiryFilter) return false;
+      if (!q) return true;
+      return (
+        item.applicantName.toLowerCase().includes(q) ||
+        item.applicantEmail.toLowerCase().includes(q) ||
+        item.requestedDomain.toLowerCase().includes(q) ||
+        item.requestedPrefix.toLowerCase().includes(q)
+      );
+    });
+  }, [enquiries, enquiryFilter, enquirySearch]);
+
+  const pendingEnquiryCount = useMemo(
+    () => enquiries.filter((e) => e.status === 'pending_review').length,
+    [enquiries]
+  );
+
   const handleAddSecondaryDomain = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = extraDomain.trim().toLowerCase();
     if (!REGEX.DOMAIN.test(clean)) {
       onNotify('error', 'Enter a valid domain such as clinic.sunmedx.com.');
+      return;
+    }
+    const customDomainCount = domains.filter(
+      (d) => d.domainName && d.domainName.toLowerCase() !== 'mail.sunmedx.sbs'
+    ).length;
+    if (!isAdmin && clean !== 'mail.sunmedx.sbs' && customDomainCount >= subscription.maxCustomDomains) {
+      onNotify(
+        'error',
+        `Your current plan allows ${subscription.maxCustomDomains} custom domain${
+          subscription.maxCustomDomains === 1 ? '' : 's'
+        }. Upgrade in Plans & Billing to add more.`
+      );
       return;
     }
     setAddingDomain(true);
@@ -206,6 +332,154 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       onNotify('success', `Added domain ${clean}.`);
     } finally {
       setAddingDomain(false);
+    }
+  };
+
+  const handleSendPaymentLinkForEnquiry = async () => {
+    if (!selectedEnquiry) return;
+    if (editTier === 'starter') {
+      onNotify('error', 'Select Pro or Team plan to generate a Razorpay payment link.');
+      return;
+    }
+    setEnquiryBusy(true);
+    try {
+      const res = await createAdminEnquiryPaymentLink({
+        enquiryId: selectedEnquiry.id,
+        applicantName: selectedEnquiry.applicantName,
+        applicantEmail: selectedEnquiry.applicantEmail,
+        requestedDomain: editDomain,
+        planTier: editTier,
+      });
+      if (!res.ok || !res.shortUrl) {
+        onNotify('error', res.error || 'Unable to generate Razorpay payment link.');
+        return;
+      }
+      await updateDomainEnquiryAdmin(selectedEnquiry.id, profile.email, {
+        requestedDomain: editDomain,
+        requestedPrefix: editPrefix,
+        requestedTier: editTier,
+        status: 'awaiting_payment',
+        adminNotes: editAdminNotes,
+        razorpayPaymentLinkUrl: res.shortUrl,
+        razorpayPaymentLinkId: res.paymentLinkId || '',
+        assignedUid: editAssignedUid,
+      });
+      onNotify(
+        res.mode === 'sandbox' ? 'info' : 'success',
+        res.mode === 'sandbox'
+          ? 'Generated sandbox payment preview link and marked enquiry awaiting payment.'
+          : `Razorpay payment link sent to ${selectedEnquiry.applicantEmail}.`
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to send payment link.');
+    } finally {
+      setEnquiryBusy(false);
+    }
+  };
+
+  const handleProvisionSelectedEnquiry = async () => {
+    if (!selectedEnquiry) return;
+    setEnquiryBusy(true);
+    try {
+      const result = await provisionEnquiryWorkspace({
+        enquiry: selectedEnquiry,
+        adminEmail: profile.email,
+        targetUid: editAssignedUid,
+        assignedPrefix: editPrefix,
+        assignedDomain: editDomain,
+        planTier: editTier,
+        adminNotes: editAdminNotes,
+      });
+      await onRefreshBilling();
+      onNotify(
+        'success',
+        result.preSignupQueued
+          ? `Approved ${result.assignedEmail}. Route and plan will auto-claim when ${selectedEnquiry.applicantEmail} signs in.`
+          : `Provisioned ${result.assignedEmail} and upgraded workspace plan.`
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to provision workspace.');
+    } finally {
+      setEnquiryBusy(false);
+    }
+  };
+
+  const handleRejectSelectedEnquiry = async () => {
+    if (!selectedEnquiry) return;
+    setEnquiryBusy(true);
+    try {
+      await updateDomainEnquiryAdmin(selectedEnquiry.id, profile.email, {
+        status: 'rejected',
+        adminNotes: editAdminNotes || 'Declined by administrator.',
+      });
+      onNotify('info', `Marked enquiry from ${selectedEnquiry.applicantEmail} as rejected.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to reject enquiry.');
+    } finally {
+      setEnquiryBusy(false);
+    }
+  };
+
+  const handleAssignUserPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!planTargetUid) return;
+    setSavingUserPlan(true);
+    try {
+      await updateUserSubscriptionAdmin(planTargetUid, planTargetTier, planTargetStatus);
+      const targetUser = usersList.find((u) => u.uid === planTargetUid);
+      if (targetUser) {
+        const primaryRoute =
+          mailboxRoutes.find((r) => r.ownerUid === targetUser.uid)?.email ||
+          `${targetUser.senderLocalPart}@${targetUser.activeDomain}`;
+        const token = await auth?.currentUser?.getIdToken();
+        if (token) {
+          await fetch('/api/admin/enquiries/register-claim', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              applicantEmail: targetUser.email,
+              enquiryId: `admin_manual_${targetUser.uid}`,
+              planTier: planTargetTier,
+              assignedEmail: primaryRoute,
+              isCustomDomain: !primaryRoute.endsWith('@mail.sunmedx.sbs'),
+              targetUid: targetUser.uid,
+            }),
+          });
+        }
+      }
+      await onRefreshBilling();
+      onNotify('success', `Updated subscription tier to ${planTargetTier.toUpperCase()}.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to update subscriber plan.');
+    } finally {
+      setSavingUserPlan(false);
+    }
+  };
+
+  const handleAssignManualRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetUser = usersList.find((u) => u.uid === routeOwnerUid);
+    if (!targetUser) {
+      onNotify('error', 'Select a target workspace user first.');
+      return;
+    }
+    setSavingManualRoute(true);
+    try {
+      await claimSharedMailboxRoute({
+        email: routeEmail,
+        ownerUid: targetUser.uid,
+        ownerEmail: targetUser.email,
+        assignedBy: profile.email,
+      });
+      setRouteEmail('');
+      onNotify('success', `Assigned ${routeEmail.trim().toLowerCase()} to ${targetUser.email}.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to assign mailbox route.');
+    } finally {
+      setSavingManualRoute(false);
     }
   };
 
@@ -395,10 +669,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           [
             ['providers', 'Resend & Brevo'],
             ['domains', 'Domains & DNS'],
+            ...(isAdmin
+              ? ([
+                  [
+                    'enquiries',
+                    pendingEnquiryCount > 0
+                      ? `Domain Enquiries (${pendingEnquiryCount})`
+                      : 'Domain Enquiries',
+                  ],
+                  ['plans', 'Subscribers & Routes'],
+                ] as const)
+              : []),
             ['cloudflare', 'Cloudflare & GitHub'],
             ['logs', 'Delivery Logs'],
             ['access', 'Admin Roster'],
-          ] as const
+          ] as ReadonlyArray<readonly [AdminTab, string]>
         ).map(([key, label]) => (
           <button
             key={key}
@@ -748,6 +1033,484 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'enquiries' && isAdmin && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">Pending Review</div>
+              <div className="text-xl font-display font-bold text-[#211D70] tabular-nums mt-0.5">
+                {pendingEnquiryCount}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">Awaiting Payment</div>
+              <div className="text-xl font-display font-bold text-amber-700 tabular-nums mt-0.5">
+                {enquiries.filter((e) => e.status === 'awaiting_payment').length}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">Approved / Provisioned</div>
+              <div className="text-xl font-display font-bold text-teal-700 tabular-nums mt-0.5">
+                {enquiries.filter((e) => e.status === 'approved' || e.status === 'provisioned').length}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+              <div className="text-[11px] text-slate-500">Razorpay Integration</div>
+              <div className="text-sm font-semibold text-slate-900 mt-1">
+                {billingStatus.razorpayConfigured ? 'Live Keys Active' : 'Sandbox Preview'}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+              <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(['all', 'pending_review', 'awaiting_payment', 'approved', 'provisioned', 'rejected'] as const).map(
+                    (st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setEnquiryFilter(st)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                          enquiryFilter === st
+                            ? 'bg-[#211D70] text-white'
+                            : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {st === 'all' ? 'All' : st.replace('_', ' ')}
+                      </button>
+                    )
+                  )}
+                </div>
+                <div className="relative w-48">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={enquirySearch}
+                    onChange={(e) => setEnquirySearch(e.target.value)}
+                    placeholder="Filter enquiries..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                  />
+                </div>
+              </div>
+
+              {filteredEnquiries.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  No domain onboarding enquiries match the current filter.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                        <th className="py-2.5 px-4">Applicant</th>
+                        <th className="py-2.5 px-3">Requested Mailbox</th>
+                        <th className="py-2.5 px-3">Tier</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-4">Submitted</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredEnquiries.map((enq) => {
+                        const isSel = selectedEnquiry?.id === enq.id;
+                        return (
+                          <tr
+                            key={enq.id}
+                            onClick={() => setSelectedEnquiryId(enq.id)}
+                            className={`cursor-pointer ${
+                              isSel ? 'bg-[#211D70]/5' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <td className="py-2.5 px-4">
+                              <div className="font-medium text-slate-900">{enq.applicantName}</div>
+                              <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                                {enq.applicantEmail}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-slate-800">
+                              {enq.requestedPrefix}@{enq.requestedDomain}
+                            </td>
+                            <td className="py-2.5 px-3 uppercase font-medium text-slate-700">
+                              {enq.requestedTier}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`font-medium capitalize ${
+                                  enq.status === 'provisioned' || enq.status === 'approved'
+                                    ? 'text-teal-700'
+                                    : enq.status === 'rejected'
+                                    ? 'text-red-600'
+                                    : enq.status === 'awaiting_payment'
+                                    ? 'text-amber-700'
+                                    : 'text-[#211D70]'
+                                }`}
+                              >
+                                {enq.status.replace('_', ' ')}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                              {formatTimestamp(enq.createdAt)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              {!selectedEnquiry ? (
+                <div className="text-xs text-slate-500 py-8 text-center">
+                  Select an enquiry from the list to review, send a Razorpay link, or provision mailbox routing.
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200">
+                    <div>
+                      <h2 className="font-display text-sm font-semibold text-slate-900">
+                        Review: {selectedEnquiry.applicantName}
+                      </h2>
+                      <div className="text-xs text-slate-500 font-mono">
+                        {selectedEnquiry.applicantEmail}
+                        {selectedEnquiry.phone ? ` · ${selectedEnquiry.phone}` : ''}
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-semibold uppercase text-[#211D70]">
+                      {selectedEnquiry.status.replace('_', ' ')}
+                    </span>
+                  </div>
+
+                  {selectedEnquiry.notes && (
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
+                      {selectedEnquiry.notes}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Mailbox Prefix
+                      </label>
+                      <input
+                        type="text"
+                        value={editPrefix}
+                        onChange={(e) => setEditPrefix(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+                        className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Domain
+                      </label>
+                      <input
+                        type="text"
+                        value={editDomain}
+                        onChange={(e) => setEditDomain(e.target.value.trim().toLowerCase())}
+                        className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Plan Tier
+                      </label>
+                      <select
+                        value={editTier}
+                        onChange={(e) => setEditTier(e.target.value as PlanTier)}
+                        className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                      >
+                        {Object.values(PLAN_CATALOG).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.priceDisplay}
+                            {p.priceMonthlyInr > 0 ? '/mo' : ''})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Match Workspace User
+                      </label>
+                      <select
+                        value={editAssignedUid}
+                        onChange={(e) => setEditAssignedUid(e.target.value)}
+                        className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option value="">Pre-Signup Claim (User not signed in yet)</option>
+                        {usersList.map((u) => (
+                          <option key={u.uid} value={u.uid}>
+                            {u.email} ({u.displayName})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Admin Review Notes
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editAdminNotes}
+                      onChange={(e) => setEditAdminNotes(e.target.value)}
+                      placeholder="DNS onboarding notes or approval reason..."
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                    />
+                  </div>
+
+                  {selectedEnquiry.razorpayPaymentLinkUrl && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between gap-2 text-xs">
+                      <a
+                        href={selectedEnquiry.razorpayPaymentLinkUrl}
+                        className="font-mono text-amber-900 truncate hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>{selectedEnquiry.razorpayPaymentLinkUrl}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => copyText('rzpLink', selectedEnquiry.razorpayPaymentLinkUrl)}
+                        className="p-1 text-amber-800 hover:text-amber-950 shrink-0 cursor-pointer"
+                      >
+                        {copiedId === 'rzpLink' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  )}
+
+                  {selectedEnquiry.status !== 'rejected' && (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={enquiryBusy || editTier === 'starter'}
+                          onClick={handleSendPaymentLinkForEnquiry}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-50 rounded-lg cursor-pointer"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>Send Razorpay Link</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={enquiryBusy}
+                          onClick={handleProvisionSelectedEnquiry}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-50 rounded-lg cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Approve &amp; Provision</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={enquiryBusy}
+                        onClick={handleRejectSelectedEnquiry}
+                        className="w-full py-1.5 text-xs font-medium text-red-600 border border-red-200 hover:bg-red-50 rounded-lg cursor-pointer"
+                      >
+                        Reject Enquiry
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'plans' && isAdmin && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={handleAssignUserPlan}
+              className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#211D70]" />
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Assign Subscriber Plan Tier
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500">
+                Upgrade or adjust a subscriber&apos;s mailbox, custom domain, and Drive storage limits.
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Workspace User {loadingUsers ? '(Loading...)' : ''}
+                </label>
+                <select
+                  value={planTargetUid}
+                  onChange={(e) => setPlanTargetUid(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  {usersList.map((u) => (
+                    <option key={u.uid} value={u.uid}>
+                      {u.email} — {u.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Plan Tier</label>
+                  <select
+                    value={planTargetTier}
+                    onChange={(e) => setPlanTargetTier(e.target.value as PlanTier)}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  >
+                    {Object.values(PLAN_CATALOG).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.priceDisplay}
+                        {p.priceMonthlyInr > 0 ? '/mo' : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Billing Status</label>
+                  <select
+                    value={planTargetStatus}
+                    onChange={(e) => setPlanTargetStatus(e.target.value as BillingStatus)}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  >
+                    <option value="active">active</option>
+                    <option value="free">free</option>
+                    <option value="past_due">past_due</option>
+                    <option value="cancelled">cancelled</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingUserPlan || !planTargetUid}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {savingUserPlan ? 'Updating...' : 'Apply Plan Entitlement'}
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleAssignManualRoute}
+              className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <Inbox className="w-4 h-4 text-teal-600" />
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Assign Inbound Mailbox Route
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500">
+                Route any shared <code className="font-mono">@mail.sunmedx.sbs</code> or custom-domain email exclusively to a specific user&apos;s inbox inside the single Cloudflare Worker.
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Target Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={routeEmail}
+                  onChange={(e) => setRouteEmail(e.target.value)}
+                  placeholder="sara@mail.sunmedx.sbs or doctor@clinic.com"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Owner Account</label>
+                <select
+                  value={routeOwnerUid}
+                  onChange={(e) => setRouteOwnerUid(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  {usersList.map((u) => (
+                    <option key={u.uid} value={u.uid}>
+                      {u.email} ({u.uid.slice(0, 8)}...)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={savingManualRoute || !routeOwnerUid}
+                className="px-4 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {savingManualRoute ? 'Registering...' : 'Register Mailbox Route'}
+              </button>
+            </form>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Active Worker Mailbox Routes ({mailboxRoutes.length})
+              </h2>
+            </div>
+            {mailboxRoutes.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No per-recipient routes registered yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                      <th className="py-2.5 px-4">Mailbox Address</th>
+                      <th className="py-2.5 px-3">Owner Account</th>
+                      <th className="py-2.5 px-3">Type</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {mailboxRoutes.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-mono font-medium text-slate-900">{r.email}</td>
+                        <td className="py-2.5 px-3 text-slate-700">{r.ownerEmail}</td>
+                        <td className="py-2.5 px-3 text-slate-500">
+                          {r.isCustomDomain ? 'Custom Domain' : 'Shared Domain'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`font-medium ${
+                              r.status === 'active' ? 'text-teal-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right space-x-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void toggleMailboxRouteStatus(
+                                r,
+                                r.status === 'active' ? 'suspended' : 'active'
+                              )
+                            }
+                            className="text-[#211D70] hover:underline cursor-pointer"
+                          >
+                            {r.status === 'active' ? 'Suspend' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteMailboxRoute(r)}
+                            className="text-red-600 hover:underline cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

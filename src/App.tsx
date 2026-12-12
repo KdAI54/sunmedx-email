@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, sendEmailVerification, signOut, type User } from 'firebase/auth';
 import {
   collection,
+  doc,
   limit,
   onSnapshot,
   orderBy,
@@ -11,6 +12,7 @@ import {
 import {
   Archive,
   Calendar,
+  CreditCard,
   FileEdit,
   FolderKanban,
   Inbox,
@@ -27,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { BillingView } from './components/BillingView';
 import { CalendarView } from './components/CalendarView';
 import { ComposeModal } from './components/ComposeModal';
 import { DriveView } from './components/DriveView';
@@ -47,28 +50,40 @@ import {
   isFirebaseConfigured,
   OperationType,
 } from './lib/firebase';
+import { getPlanDefinition } from './lib/plans';
 import { randomId } from './lib/validators';
 import {
+  claimApprovedEnquiryOnLogin,
+  claimSharedMailboxRoute,
+  confirmRazorpayPayment,
   createMailMessage,
+  ensureSubscriptionDoc,
   ensureWorkspaceProfile,
+  fetchBillingServerStatus,
   fetchOwnerBookings,
+  fetchServerBillingEntitlement,
   isBootstrapAdminEmail,
   recordDeliveryLog,
+  syncUserRoutesToWorker,
 } from './lib/workspaceService';
 import type {
   AdminUser,
+  BillingServerStatus,
   BookingProfile,
   BookingRequest,
   CalendarEvent,
   DeliveryLog,
   DomainConfig,
+  DomainEnquiry,
   DriveFile,
+  MailboxRoute,
   MailFolder,
   MailMessage,
   MailServerStatus,
   ToastNotice,
   UserProfile,
   WorkspaceSection,
+  WorkspaceSubscription,
 } from './types/workspace';
 
 function parseSpecialRoute(pathname: string):
@@ -106,6 +121,17 @@ function SunmedxWorkspace() {
   const [bookingProfile, setBookingProfile] = useState<BookingProfile | null>(null);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
+  const [mailboxRoutes, setMailboxRoutes] = useState<MailboxRoute[]>([]);
+  const [mailboxRoutesLoaded, setMailboxRoutesLoaded] = useState(false);
+  const [enquiries, setEnquiries] = useState<DomainEnquiry[]>([]);
+  const [firestoreSubscription, setFirestoreSubscription] = useState<WorkspaceSubscription | null>(null);
+  const [serverBilling, setServerBilling] = useState<WorkspaceSubscription | null>(null);
+  const [billingStatus, setBillingStatus] = useState<BillingServerStatus>({
+    razorpayConfigured: false,
+    proPlanConfigured: false,
+    teamPlanConfigured: false,
+    mode: 'sandbox',
+  });
   const [loadingData, setLoadingData] = useState(true);
 
   const [serverStatus, setServerStatus] = useState<MailServerStatus>({
@@ -313,6 +339,59 @@ function SunmedxWorkspace() {
       );
     }
 
+    const unsubSubscription = onSnapshot(
+      doc(db, 'subscriptions', uid),
+      (snap) => {
+        setFirestoreSubscription(
+          snap.exists() ? (snap.data() as WorkspaceSubscription) : null
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `subscriptions/${uid}`)
+    );
+
+    const routesQuery = isAdmin
+      ? query(collection(db, 'mailboxRoutes'), limit(100))
+      : query(collection(db, 'mailboxRoutes'), where('ownerUid', '==', uid), limit(50));
+    const unsubRoutes = onSnapshot(
+      routesQuery,
+      (snap) => {
+        setMailboxRoutes(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MailboxRoute, 'id'>) }))
+        );
+        setMailboxRoutesLoaded(true);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'mailboxRoutes')
+    );
+
+    let unsubEnquiries = () => {};
+    if (isAdmin) {
+      unsubEnquiries = onSnapshot(
+        query(collection(db, 'domainEnquiries'), orderBy('createdAt', 'desc'), limit(60)),
+        (snap) => {
+          setEnquiries(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DomainEnquiry, 'id'>) }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'domainEnquiries')
+      );
+    } else if (user?.emailVerified && user?.email) {
+      unsubEnquiries = onSnapshot(
+        query(
+          collection(db, 'domainEnquiries'),
+          where('applicantEmail', '==', user.email.toLowerCase()),
+          limit(20)
+        ),
+        (snap) => {
+          setEnquiries(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DomainEnquiry, 'id'>) }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'domainEnquiries')
+      );
+    } else {
+      setEnquiries([]);
+    }
+
     return () => {
       unsubProfile();
       unsubMsgs();
@@ -321,8 +400,171 @@ function SunmedxWorkspace() {
       unsubLogs();
       unsubBookingProfile();
       unsubAdmins();
+      unsubSubscription();
+      unsubRoutes();
+      unsubEnquiries();
     };
-  }, [firebaseReady, authReady, uid, profileReady, user?.email]);
+  }, [firebaseReady, authReady, uid, profileReady, user?.email, user?.emailVerified, isAdmin]);
+
+  const refreshBilling = useCallback(async () => {
+    if (!uid) return;
+    try {
+      const [statusRes, ledgerRes] = await Promise.all([
+        fetchBillingServerStatus().catch(() => null),
+        fetchServerBillingEntitlement().catch(() => null),
+      ]);
+      if (statusRes) setBillingStatus(statusRes);
+      setServerBilling(ledgerRes);
+    } catch {
+      // Non-fatal
+    }
+  }, [uid]);
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !profileReady) return;
+    ensureSubscriptionDoc(uid).catch(() => {
+      // Non-fatal fallback to starter defaults
+    });
+    void refreshBilling();
+  }, [firebaseReady, authReady, uid, profileReady, refreshBilling]);
+
+  const claimedUidRef = useRef<string>('');
+  const autoClaimedRouteUidRef = useRef<string>('');
+  const syncedRouteSigRef = useRef<string>('');
+  const handledRazorpayRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !profileReady || !user?.emailVerified) return;
+    if (claimedUidRef.current === uid) return;
+    claimedUidRef.current = uid;
+
+    claimApprovedEnquiryOnLogin()
+      .then(async (res) => {
+        if (!res.claimed) return;
+        if (res.billing) setServerBilling(res.billing);
+        if (res.claimed.assignedEmail) {
+          if (res.claimed.assignedEmail.endsWith('@mail.sunmedx.sbs') || isAdmin) {
+            await claimSharedMailboxRoute({
+              email: res.claimed.assignedEmail,
+              ownerUid: uid,
+              ownerEmail: user.email || '',
+              assignedBy: 'admin_approved_claim',
+              isCustomDomain: res.claimed.isCustomDomain,
+            }).catch(() => {});
+          }
+          notify('success', `Activated approved mailbox ${res.claimed.assignedEmail}!`);
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+  }, [firebaseReady, authReady, uid, profileReady, user?.emailVerified, user?.email, isAdmin, notify]);
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !profile || !user?.emailVerified || !mailboxRoutesLoaded) {
+      return;
+    }
+    const owned = mailboxRoutes.filter((r) => r.ownerUid === uid);
+    if (owned.length === 0 && autoClaimedRouteUidRef.current !== uid) {
+      autoClaimedRouteUidRef.current = uid;
+      const defaultAddr = `${profile.senderLocalPart}@mail.sunmedx.sbs`;
+      claimSharedMailboxRoute({
+        email: defaultAddr,
+        ownerUid: uid,
+        ownerEmail: profile.email,
+        assignedBy: profile.email,
+        isCustomDomain: false,
+      }).catch(() => {
+        // Non-fatal if alias already claimed by another user
+      });
+    }
+  }, [firebaseReady, authReady, uid, profile, user?.emailVerified, mailboxRoutesLoaded, mailboxRoutes]);
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !mailboxRoutesLoaded) return;
+    const ownedActive = mailboxRoutes.filter((r) => r.ownerUid === uid && r.status === 'active');
+    const sig = ownedActive.map((r) => r.email).sort().join(',');
+    if (!sig || syncedRouteSigRef.current === sig) return;
+    syncedRouteSigRef.current = sig;
+    void syncUserRoutesToWorker(ownedActive);
+  }, [firebaseReady, authReady, uid, mailboxRoutesLoaded, mailboxRoutes]);
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !profileReady) return;
+    const params = new URLSearchParams(window.location.search);
+    const paymentId = params.get('razorpay_payment_id') || '';
+    const signature = params.get('razorpay_signature') || '';
+    if (!paymentId || !signature || handledRazorpayRef.current === paymentId) return;
+    handledRazorpayRef.current = paymentId;
+
+    let pendingTier: 'pro' | 'team' = 'pro';
+    try {
+      const saved = window.sessionStorage.getItem('sunmedx_pending_plan_tier');
+      if (saved === 'team' || saved === 'pro') pendingTier = saved;
+    } catch {
+      // Default pro
+    }
+
+    confirmRazorpayPayment({
+      planTier: pendingTier,
+      razorpay_payment_id: paymentId,
+      razorpay_subscription_id: params.get('razorpay_subscription_id') || undefined,
+      razorpay_payment_link_id: params.get('razorpay_payment_link_id') || undefined,
+      razorpay_payment_link_reference_id: params.get('razorpay_payment_link_reference_id') || undefined,
+      razorpay_payment_link_status: params.get('razorpay_payment_link_status') || undefined,
+      razorpay_signature: signature,
+    })
+      .then((res) => {
+        if (res.ok && res.billing) {
+          setServerBilling(res.billing);
+          notify('success', `Razorpay payment confirmed! ${pendingTier.toUpperCase()} plan is now active.`);
+          setSection('billing');
+        } else {
+          notify('error', res.error || 'Unable to verify Razorpay payment.');
+        }
+      })
+      .catch(() => {
+        notify('error', 'Failed to confirm Razorpay payment.');
+      })
+      .finally(() => {
+        try {
+          window.sessionStorage.removeItem('sunmedx_pending_plan_tier');
+        } catch {
+          // Ignore
+        }
+        window.history.replaceState({}, '', window.location.pathname);
+      });
+  }, [firebaseReady, authReady, uid, profileReady, notify]);
+
+  const effectiveSubscription = useMemo<WorkspaceSubscription>(() => {
+    const starter = getPlanDefinition('starter');
+    const base: WorkspaceSubscription = firestoreSubscription || {
+      uid: uid || 'default',
+      planTier: 'starter',
+      billingStatus: 'free',
+      razorpayCustomerId: '',
+      razorpaySubscriptionId: '',
+      razorpayPaymentId: '',
+      maxMailboxes: starter.maxMailboxes,
+      maxCustomDomains: starter.maxCustomDomains,
+      maxDriveBytes: starter.maxDriveBytes,
+    };
+    if (
+      serverBilling &&
+      serverBilling.billingStatus === 'active' &&
+      (serverBilling.planTier === 'team' ||
+        (serverBilling.planTier === 'pro' && base.planTier !== 'team'))
+    ) {
+      return serverBilling;
+    }
+    return base;
+  }, [firestoreSubscription, serverBilling, uid]);
+
+  const userOwnedRoutes = useMemo(
+    () => mailboxRoutes.filter((r) => r.ownerUid === uid),
+    [mailboxRoutes, uid]
+  );
+  const activePlan = getPlanDefinition(effectiveSubscription.planTier);
 
   const syncInFlightRef = useRef(false);
   const syncedInboundIdsRef = useRef<Set<string>>(new Set());
@@ -555,6 +797,7 @@ function SunmedxWorkspace() {
     { id: 'mail', label: 'Mail', icon: <Mail className="w-4 h-4" /> },
     { id: 'calendar', label: 'Calendar', icon: <Calendar className="w-4 h-4" /> },
     { id: 'drive', label: 'Drive', icon: <FolderKanban className="w-4 h-4" /> },
+    { id: 'billing', label: 'Plans & Billing', icon: <CreditCard className="w-4 h-4" /> },
     { id: 'admin', label: 'Admin Control', icon: <ShieldCheck className="w-4 h-4" /> },
   ];
 
@@ -654,9 +897,14 @@ function SunmedxWorkspace() {
       </div>
 
       <div className="pt-4 border-t border-white/15 space-y-1 px-1">
-        <div className="text-xs font-semibold text-white truncate">{profile.displayName}</div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-white truncate">{profile.displayName}</span>
+          <span className="text-[10px] font-semibold uppercase text-[#F8C72E] shrink-0">
+            {activePlan.id}
+          </span>
+        </div>
         <div className="text-[11px] font-mono text-[#F8C72E] truncate">
-          {activePrefix}@{activeDomain}
+          {userOwnedRoutes[0]?.email || `${activePrefix}@${activeDomain}`}
         </div>
       </div>
     </div>
@@ -690,7 +938,11 @@ function SunmedxWorkspace() {
               <span className="text-slate-900 font-semibold">Sunmedx</span>
               <span className="mx-2 text-slate-300">/</span>
               <span className="capitalize text-slate-700">
-                {section === 'admin' ? 'Admin Control' : section}
+                {section === 'admin'
+                  ? 'Admin Control'
+                  : section === 'billing'
+                  ? 'Plans & Billing'
+                  : section}
               </span>
               {section === 'mail' && (
                 <>
@@ -816,6 +1068,23 @@ function SunmedxWorkspace() {
             />
           )}
 
+          {section === 'billing' && (
+            <BillingView
+              profile={profile}
+              isAdmin={isAdmin}
+              emailVerified={Boolean(user.emailVerified)}
+              subscription={effectiveSubscription}
+              billingStatus={billingStatus}
+              mailboxRoutes={userOwnedRoutes}
+              domains={domains}
+              driveFiles={driveFiles}
+              enquiries={enquiries}
+              onRefreshBilling={refreshBilling}
+              onOpenAdminDomains={() => setSection('admin')}
+              onNotify={notify}
+            />
+          )}
+
           {section === 'admin' && (
             <AdminDashboardView
               profile={profile}
@@ -826,9 +1095,14 @@ function SunmedxWorkspace() {
               driveFiles={driveFiles}
               deliveryLogs={deliveryLogs}
               admins={admins}
+              mailboxRoutes={mailboxRoutes}
+              enquiries={enquiries}
+              subscription={effectiveSubscription}
+              billingStatus={billingStatus}
               isAdmin={isAdmin}
               serverStatus={serverStatus}
               onSyncInbound={handleSyncInboundFromAdmin}
+              onRefreshBilling={refreshBilling}
               onNotify={notify}
             />
           )}
@@ -838,6 +1112,7 @@ function SunmedxWorkspace() {
       {composeState.open && (
         <ComposeModal
           profile={profile}
+          mailboxRoutes={userOwnedRoutes}
           driveFiles={driveFiles}
           serverStatus={serverStatus}
           defaultProvider={preferredProvider}

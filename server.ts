@@ -21,11 +21,51 @@ interface InboundWebhookEvent {
   toEmail: string;
   subject: string;
   bodyText: string;
-  isSpam: boolean;
+  isSpam?: boolean;
   receivedAt: string;
 }
 
+interface BillingRecord {
+  uid: string;
+  planTier: 'starter' | 'pro' | 'team';
+  billingStatus: 'free' | 'active' | 'pending' | 'past_due' | 'cancelled';
+  razorpayCustomerId: string;
+  razorpaySubscriptionId: string;
+  razorpayPaymentId: string;
+  maxMailboxes: number;
+  maxCustomDomains: number;
+  maxDriveBytes: number;
+  updatedAt: string;
+}
+
+interface ApprovedClaimRecord {
+  applicantEmail: string;
+  enquiryId: string;
+  planTier: 'starter' | 'pro' | 'team';
+  assignedEmail: string;
+  isCustomDomain: boolean;
+  updatedAt: string;
+}
+
 const inboundQueue: InboundWebhookEvent[] = [];
+const routeRegistryMap = new Map<string, { ownerUid: string; isCustomDomain: boolean }>();
+const billingLedgerMap = new Map<string, BillingRecord>();
+const approvedClaimsMap = new Map<string, ApprovedClaimRecord>();
+const enquiryPaymentsMap = new Map<
+  string,
+  { enquiryId: string; paymentLinkId: string; paymentId: string; planTier: string; paidAt: string }
+>();
+
+const BOOTSTRAP_ADMINS = ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'];
+
+const PLAN_LIMITS: Record<
+  'starter' | 'pro' | 'team',
+  { maxMailboxes: number; maxCustomDomains: number; maxDriveBytes: number; pricePaise: number; label: string }
+> = {
+  starter: { maxMailboxes: 1, maxCustomDomains: 0, maxDriveBytes: 500 * 1024 * 1024, pricePaise: 0, label: 'Starter' },
+  pro: { maxMailboxes: 5, maxCustomDomains: 1, maxDriveBytes: 10 * 1024 * 1024 * 1024, pricePaise: 49900, label: 'Pro Monthly' },
+  team: { maxMailboxes: 25, maxCustomDomains: 5, maxDriveBytes: 50 * 1024 * 1024 * 1024, pricePaise: 149900, label: 'Team / Clinic Monthly' },
+};
 
 let cachedDevJwks: { keys: Array<JsonWebKey & { kid?: string }>; expiresAt: number } | null = null;
 
@@ -34,7 +74,18 @@ function decodeBase64Url(input: string): Uint8Array {
   return new Uint8Array(Buffer.from(padded, 'base64'));
 }
 
-async function verifyDevFirebaseAuth(req: Request): Promise<{ ok: true; uid: string } | { ok: false; error: string }> {
+function normalizeEmailAddress(raw: string): string {
+  const cleaned = raw.trim();
+  const angleMatch = cleaned.match(/<([^<>]+)>/);
+  return (angleMatch ? angleMatch[1] : cleaned).trim().toLowerCase();
+}
+
+async function verifyDevFirebaseAuth(
+  req: Request
+): Promise<
+  | { ok: true; uid: string; email: string; emailVerified: boolean; rawToken: string }
+  | { ok: false; error: string }
+> {
   const authHeader = req.header('authorization') || '';
   const token = authHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() || '';
   if (!token) return { ok: false, error: 'Authentication token required.' };
@@ -50,6 +101,8 @@ async function verifyDevFirebaseAuth(req: Request): Promise<{ ok: true; uid: str
       iss?: string;
       exp?: number;
       sub?: string;
+      email?: string;
+      email_verified?: boolean;
     };
     if (header.alg !== 'RS256' || !header.kid || !payload.sub || typeof payload.exp !== 'number') {
       return { ok: false, error: 'Invalid authentication token.' };
@@ -83,10 +136,127 @@ async function verifyDevFirebaseAuth(req: Request): Promise<{ ok: true; uid: str
       new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
     );
     if (!valid) return { ok: false, error: 'Invalid token signature.' };
-    return { ok: true, uid: payload.sub };
+    return {
+      ok: true,
+      uid: payload.sub,
+      email: (payload.email || '').trim().toLowerCase(),
+      emailVerified: Boolean(payload.email_verified),
+      rawToken: token,
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Token verification failed.' };
   }
+}
+
+async function checkDevCallerIsAdmin(authCheck: {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  rawToken: string;
+}): Promise<boolean> {
+  if (!authCheck.emailVerified) return false;
+  if (BOOTSTRAP_ADMINS.includes(authCheck.email)) return true;
+  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+  const dbId =
+    (process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || process.env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() ||
+    '(default)';
+  if (!projectId) return false;
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/admins/${encodeURIComponent(authCheck.uid)}`,
+      { headers: { Authorization: `Bearer ${authCheck.rawToken}` } }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchDevUserMailboxRoutes(authCheck: {
+  uid: string;
+  rawToken: string;
+}): Promise<Array<{ email: string; isCustomDomain: boolean }>> {
+  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+  const dbId =
+    (process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || process.env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() ||
+    '(default)';
+  if (!projectId) return [];
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:runQuery`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authCheck.rawToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'mailboxRoutes' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'ownerUid' },
+                op: 'EQUAL',
+                value: { stringValue: authCheck.uid },
+              },
+            },
+            limit: 50,
+          },
+        }),
+      }
+    );
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<{
+      document?: {
+        fields?: {
+          email?: { stringValue?: string };
+          status?: { stringValue?: string };
+          isCustomDomain?: { booleanValue?: boolean };
+        };
+      };
+    }>;
+    const routes: Array<{ email: string; isCustomDomain: boolean }> = [];
+    for (const row of rows) {
+      const f = row.document?.fields;
+      const email = normalizeEmailAddress(f?.email?.stringValue || '');
+      const status = f?.status?.stringValue || 'active';
+      if (email && EMAIL_RE.test(email) && status === 'active') {
+        routes.push({ email, isCustomDomain: Boolean(f?.isCustomDomain?.booleanValue) });
+      }
+    }
+    return routes;
+  } catch {
+    return [];
+  }
+}
+
+async function getCallerVisiblePredicate(authCheck: {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  rawToken: string;
+}): Promise<(ev: InboundWebhookEvent) => boolean> {
+  const isAdmin = await checkDevCallerIsAdmin(authCheck);
+  const owned = await fetchDevUserMailboxRoutes(authCheck);
+  const ownedSet = new Set<string>();
+  for (const r of owned) {
+    routeRegistryMap.set(r.email, { ownerUid: authCheck.uid, isCustomDomain: r.isCustomDomain });
+    ownedSet.add(r.email);
+  }
+  return (ev: InboundWebhookEvent) => {
+    const recipient = normalizeEmailAddress(ev.toEmail);
+    if (ownedSet.has(recipient)) return true;
+    const reg = routeRegistryMap.get(recipient);
+    if (reg) return reg.ownerUid === authCheck.uid;
+    return isAdmin;
+  };
+}
+
+function getRazorpayDevAuthHeader(): string | null {
+  const keyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+  if (!keyId || !keySecret) return null;
+  return Buffer.from(`${keyId}:${keySecret}`, 'utf8').toString('base64');
 }
 
 function timingSafeMatch(expected: string, actual: string): boolean {
@@ -105,6 +275,86 @@ async function createServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
+
+  // Razorpay Webhook must receive raw request body BEFORE express.json() for HMAC-SHA256 verification
+  app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit: '512kb' }), (req: Request, res: Response) => {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
+    const signature = (req.header('X-Razorpay-Signature') || '').trim();
+    if (!webhookSecret || !signature) {
+      res.status(400).json({ ok: false, error: 'Missing webhook secret or signature.' });
+      return;
+    }
+
+    const rawBody = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : typeof req.body === 'string' ? req.body : '';
+    const expectedSig = crypto.createHmac('sha256', webhookSecret).update(rawBody, 'utf8').digest('hex');
+    if (!timingSafeMatch(expectedSig.toLowerCase(), signature.toLowerCase())) {
+      res.status(400).json({ ok: false, error: 'Invalid Razorpay signature.' });
+      return;
+    }
+
+    const evt = JSON.parse(rawBody || '{}') as {
+      event?: string;
+      payload?: {
+        subscription?: { entity?: { id?: string; customer_id?: string; notes?: Record<string, string> } };
+        payment?: { entity?: { id?: string; notes?: Record<string, string> } };
+        payment_link?: { entity?: { id?: string; notes?: Record<string, string> } };
+      };
+    };
+
+    const eventName = evt.event || '';
+    const subEntity = evt.payload?.subscription?.entity;
+    const payEntity = evt.payload?.payment?.entity;
+    const plinkEntity = evt.payload?.payment_link?.entity;
+    const notes = subEntity?.notes || plinkEntity?.notes || payEntity?.notes || {};
+
+    const targetUid = sanitizeStr(notes.uid, 128);
+    const tierRaw = sanitizeStr(notes.planTier, 16);
+    const planTier = tierRaw === 'team' ? 'team' : 'pro';
+    const limits = PLAN_LIMITS[planTier];
+
+    if (targetUid && (eventName === 'subscription.activated' || eventName === 'subscription.charged' || eventName === 'payment_link.paid')) {
+      billingLedgerMap.set(targetUid, {
+        uid: targetUid,
+        planTier,
+        billingStatus: 'active',
+        razorpayCustomerId: sanitizeStr(subEntity?.customer_id || '', 120),
+        razorpaySubscriptionId: sanitizeStr(subEntity?.id || plinkEntity?.id || '', 120),
+        razorpayPaymentId: sanitizeStr(payEntity?.id || '', 120),
+        maxMailboxes: limits.maxMailboxes,
+        maxCustomDomains: limits.maxCustomDomains,
+        maxDriveBytes: limits.maxDriveBytes,
+        updatedAt: new Date().toISOString(),
+      });
+    } else if (targetUid && (eventName === 'subscription.cancelled' || eventName === 'subscription.halted')) {
+      const starter = PLAN_LIMITS.starter;
+      billingLedgerMap.set(targetUid, {
+        uid: targetUid,
+        planTier: 'starter',
+        billingStatus: eventName === 'subscription.halted' ? 'past_due' : 'cancelled',
+        razorpayCustomerId: sanitizeStr(subEntity?.customer_id || '', 120),
+        razorpaySubscriptionId: sanitizeStr(subEntity?.id || '', 120),
+        razorpayPaymentId: sanitizeStr(payEntity?.id || '', 120),
+        maxMailboxes: starter.maxMailboxes,
+        maxCustomDomains: starter.maxCustomDomains,
+        maxDriveBytes: starter.maxDriveBytes,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    const enquiryId = sanitizeStr(notes.enquiryId, 128);
+    if (enquiryId && eventName === 'payment_link.paid') {
+      enquiryPaymentsMap.set(enquiryId, {
+        enquiryId,
+        paymentLinkId: sanitizeStr(plinkEntity?.id || '', 120),
+        paymentId: sanitizeStr(payEntity?.id || '', 120),
+        planTier,
+        paidAt: new Date().toISOString(),
+      });
+    }
+
+    res.json({ status: 'ok' });
+  });
+
   app.use(express.json({ limit: '512kb' }));
 
   // 0. Public Firebase web client configuration (for runtime env parity with Cloudflare Worker)
@@ -144,8 +394,344 @@ async function createServer() {
       cloudflareEmailConfigured: false,
       inboundWebhookConfigured: Boolean(process.env.INBOUND_WEBHOOK_SECRET?.trim()),
       brevoWebhookConfigured: Boolean(process.env.BREVO_WEBHOOK_SECRET?.trim()),
+      razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID?.trim() && process.env.RAZORPAY_KEY_SECRET?.trim()),
       appUrl: process.env.APP_URL || '',
     });
+  });
+
+  // 1b. Billing status & Razorpay Subscription / Payment Link endpoints
+  app.get('/api/billing/status', (_req: Request, res: Response) => {
+    const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID?.trim() && process.env.RAZORPAY_KEY_SECRET?.trim());
+    res.json({
+      razorpayConfigured,
+      proPlanConfigured: Boolean(process.env.RAZORPAY_PRO_PLAN_ID?.trim()),
+      teamPlanConfigured: Boolean(process.env.RAZORPAY_TEAM_PLAN_ID?.trim()),
+      mode: razorpayConfigured ? 'live' : 'sandbox',
+    });
+  });
+
+  app.get('/api/billing/me', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    res.json({ ok: true, billing: billingLedgerMap.get(authCheck.uid) || null });
+  });
+
+  app.post('/api/billing/create-subscription', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+    if (planTier !== 'pro' && planTier !== 'team') {
+      res.status(400).json({ ok: false, error: 'Select Pro or Team plan to subscribe.' });
+      return;
+    }
+    const basicAuth = getRazorpayDevAuthHeader();
+    if (!basicAuth) {
+      res.json({
+        ok: true,
+        mode: 'sandbox',
+        detail: 'Razorpay API keys are not configured yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to enable live checkout.',
+      });
+      return;
+    }
+    const planId = planTier === 'team' ? process.env.RAZORPAY_TEAM_PLAN_ID?.trim() : process.env.RAZORPAY_PRO_PLAN_ID?.trim();
+    const origin = `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+    const appUrl = (process.env.APP_URL || origin).replace(/\/+$/, '');
+
+    try {
+      if (planId) {
+        const rzpRes = await fetch('https://api.razorpay.com/v1/subscriptions', {
+          method: 'POST',
+          headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            plan_id: planId,
+            total_count: 120,
+            customer_notify: 1,
+            notes: { uid: authCheck.uid, email: authCheck.email, planTier },
+          }),
+        });
+        const payload = (await rzpRes.json().catch(() => ({}))) as {
+          id?: string;
+          short_url?: string;
+          error?: { description?: string };
+        };
+        if (!rzpRes.ok || !payload.id) {
+          res.status(502).json({ ok: false, error: payload.error?.description || 'Razorpay subscription creation failed.' });
+          return;
+        }
+        res.json({
+          ok: true,
+          mode: 'live',
+          kind: 'subscription',
+          subscriptionId: payload.id,
+          shortUrl: payload.short_url || '',
+          keyId: process.env.RAZORPAY_KEY_ID?.trim() || '',
+        });
+        return;
+      }
+
+      const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+        method: 'POST',
+        headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: PLAN_LIMITS[planTier].pricePaise,
+          currency: 'INR',
+          accept_partial: false,
+          description: `Sunmedx Email — ${PLAN_LIMITS[planTier].label}`,
+          customer: { email: authCheck.email || undefined },
+          notify: { sms: false, email: true },
+          callback_url: `${appUrl}/`,
+          callback_method: 'get',
+          notes: { uid: authCheck.uid, email: authCheck.email, planTier, source: 'workspace_upgrade' },
+        }),
+      });
+      const payload = (await rzpRes.json().catch(() => ({}))) as {
+        id?: string;
+        short_url?: string;
+        error?: { description?: string };
+      };
+      if (!rzpRes.ok || !payload.id) {
+        res.status(502).json({ ok: false, error: payload.error?.description || 'Razorpay payment link failed.' });
+        return;
+      }
+      res.json({ ok: true, mode: 'live', kind: 'payment_link', paymentLinkId: payload.id, shortUrl: payload.short_url || '' });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Razorpay API error.' });
+    }
+  });
+
+  app.post('/api/billing/create-payment-link', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Admin privileges required.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const enquiryId = sanitizeStr(body.enquiryId, 128);
+    const applicantName = sanitizeStr(body.applicantName, 100);
+    const applicantEmail = sanitizeStr(body.applicantEmail, 254).toLowerCase();
+    const requestedDomain = sanitizeStr(body.requestedDomain, 120).toLowerCase();
+    const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+    if (!enquiryId || !EMAIL_RE.test(applicantEmail) || (planTier !== 'pro' && planTier !== 'team')) {
+      res.status(400).json({ ok: false, error: 'Valid enquiryId, applicantEmail, and paid planTier are required.' });
+      return;
+    }
+
+    const basicAuth = getRazorpayDevAuthHeader();
+    const origin = `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+    const appUrl = (process.env.APP_URL || origin).replace(/\/+$/, '');
+    if (!basicAuth) {
+      res.json({
+        ok: true,
+        mode: 'sandbox',
+        paymentLinkId: `rzp_test_plink_${enquiryId.slice(0, 16)}`,
+        shortUrl: `${appUrl}/?billing=sandbox_preview&enquiry=${encodeURIComponent(enquiryId)}`,
+        detail: 'Razorpay keys not configured yet; generated sandbox preview link for enquiry workflow testing.',
+      });
+      return;
+    }
+
+    try {
+      const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+        method: 'POST',
+        headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: PLAN_LIMITS[planTier].pricePaise,
+          currency: 'INR',
+          accept_partial: false,
+          description: `Sunmedx Custom Domain (${requestedDomain}) — ${PLAN_LIMITS[planTier].label}`,
+          customer: { name: applicantName || undefined, email: applicantEmail },
+          notify: { sms: false, email: true },
+          callback_url: `${appUrl}/`,
+          callback_method: 'get',
+          notes: { enquiryId, applicantEmail, requestedDomain, planTier, source: 'domain_enquiry' },
+        }),
+      });
+      const payload = (await rzpRes.json().catch(() => ({}))) as {
+        id?: string;
+        short_url?: string;
+        error?: { description?: string };
+      };
+      if (!rzpRes.ok || !payload.id) {
+        res.status(502).json({ ok: false, error: payload.error?.description || 'Failed to create Razorpay payment link.' });
+        return;
+      }
+      res.json({ ok: true, mode: 'live', paymentLinkId: payload.id, shortUrl: payload.short_url || '' });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Razorpay link request failed.' });
+    }
+  });
+
+  app.post('/api/billing/confirm', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+    const body = (req.body || {}) as Record<string, unknown>;
+    const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+    const razorpayPaymentId = sanitizeStr(body.razorpay_payment_id, 120);
+    const razorpaySubscriptionId = sanitizeStr(body.razorpay_subscription_id, 120);
+    const paymentLinkId = sanitizeStr(body.razorpay_payment_link_id, 120);
+    const paymentLinkRefId = sanitizeStr(body.razorpay_payment_link_reference_id, 120);
+    const paymentLinkStatus = sanitizeStr(body.razorpay_payment_link_status, 40);
+    const razorpaySignature = sanitizeStr(body.razorpay_signature, 200);
+
+    if (planTier !== 'pro' && planTier !== 'team') {
+      res.status(400).json({ ok: false, error: 'Invalid planTier.' });
+      return;
+    }
+    if (!keySecret || !razorpayPaymentId || !razorpaySignature) {
+      res.status(400).json({ ok: false, error: 'Missing Razorpay verification fields or server secret.' });
+      return;
+    }
+    const payloadToSign = paymentLinkId
+      ? `${paymentLinkId}|${paymentLinkRefId}|${paymentLinkStatus}|${razorpayPaymentId}`
+      : `${razorpayPaymentId}|${razorpaySubscriptionId}`;
+    const expectedSig = crypto.createHmac('sha256', keySecret).update(payloadToSign, 'utf8').digest('hex');
+    if (!timingSafeMatch(expectedSig.toLowerCase(), razorpaySignature.toLowerCase())) {
+      res.status(403).json({ ok: false, error: 'Invalid Razorpay signature.' });
+      return;
+    }
+    const limits = PLAN_LIMITS[planTier];
+    const record: BillingRecord = {
+      uid: authCheck.uid,
+      planTier,
+      billingStatus: 'active',
+      razorpayCustomerId: '',
+      razorpaySubscriptionId: razorpaySubscriptionId || paymentLinkId,
+      razorpayPaymentId,
+      maxMailboxes: limits.maxMailboxes,
+      maxCustomDomains: limits.maxCustomDomains,
+      maxDriveBytes: limits.maxDriveBytes,
+      updatedAt: new Date().toISOString(),
+    };
+    billingLedgerMap.set(authCheck.uid, record);
+    res.json({ ok: true, billing: record });
+  });
+
+  app.post('/api/admin/enquiries/register-claim', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Admin privileges required.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const applicantEmail = normalizeEmailAddress(sanitizeStr(body.applicantEmail, 254));
+    const enquiryId = sanitizeStr(body.enquiryId, 128);
+    const planTier = sanitizeStr(body.planTier, 16) as 'starter' | 'pro' | 'team';
+    const assignedEmail = normalizeEmailAddress(sanitizeStr(body.assignedEmail, 254));
+    const isCustomDomain = Boolean(body.isCustomDomain);
+    const targetUid = sanitizeStr(body.targetUid, 128);
+
+    if (!EMAIL_RE.test(applicantEmail) || !EMAIL_RE.test(assignedEmail) || !PLAN_LIMITS[planTier]) {
+      res.status(400).json({ ok: false, error: 'Invalid claim payload.' });
+      return;
+    }
+
+    if (targetUid) {
+      routeRegistryMap.set(assignedEmail, { ownerUid: targetUid, isCustomDomain });
+      const limits = PLAN_LIMITS[planTier];
+      billingLedgerMap.set(targetUid, {
+        uid: targetUid,
+        planTier,
+        billingStatus: planTier === 'starter' ? 'free' : 'active',
+        razorpayCustomerId: '',
+        razorpaySubscriptionId: '',
+        razorpayPaymentId: '',
+        maxMailboxes: limits.maxMailboxes,
+        maxCustomDomains: limits.maxCustomDomains,
+        maxDriveBytes: limits.maxDriveBytes,
+        updatedAt: new Date().toISOString(),
+      });
+    } else {
+      approvedClaimsMap.set(applicantEmail, {
+        applicantEmail,
+        enquiryId,
+        planTier,
+        assignedEmail,
+        isCustomDomain,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/billing/claim-approved', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok || !authCheck.emailVerified) {
+      res.status(401).json({ ok: false, error: 'Verified authentication required.' });
+      return;
+    }
+    const claim = approvedClaimsMap.get(authCheck.email) || null;
+    if (!claim) {
+      res.json({ ok: true, claimed: null });
+      return;
+    }
+    approvedClaimsMap.delete(authCheck.email);
+    const limits = PLAN_LIMITS[claim.planTier];
+    const billing: BillingRecord = {
+      uid: authCheck.uid,
+      planTier: claim.planTier,
+      billingStatus: claim.planTier === 'starter' ? 'free' : 'active',
+      razorpayCustomerId: '',
+      razorpaySubscriptionId: '',
+      razorpayPaymentId: '',
+      maxMailboxes: limits.maxMailboxes,
+      maxCustomDomains: limits.maxCustomDomains,
+      maxDriveBytes: limits.maxDriveBytes,
+      updatedAt: new Date().toISOString(),
+    };
+    billingLedgerMap.set(authCheck.uid, billing);
+    routeRegistryMap.set(claim.assignedEmail, { ownerUid: authCheck.uid, isCustomDomain: claim.isCustomDomain });
+    res.json({ ok: true, claimed: claim, billing });
+  });
+
+  app.post('/api/mailbox/sync-route', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const action = sanitizeStr(body.action || 'register', 16);
+    const email = normalizeEmailAddress(sanitizeStr(body.email, 254));
+    if (!EMAIL_RE.test(email)) {
+      res.status(400).json({ ok: false, error: 'Valid email is required.' });
+      return;
+    }
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
+    const owned = await fetchDevUserMailboxRoutes(authCheck);
+    const isOwnedByCaller = owned.some((r) => r.email === email);
+    if (!isAdmin && !isOwnedByCaller) {
+      res.status(403).json({ ok: false, error: 'Address is not owned by this user in Firestore.' });
+      return;
+    }
+    if (action === 'remove') {
+      routeRegistryMap.delete(email);
+    } else {
+      const targetOwnerUid =
+        isAdmin && typeof body.ownerUid === 'string' && body.ownerUid.trim() ? body.ownerUid.trim() : authCheck.uid;
+      routeRegistryMap.set(email, { ownerUid: targetOwnerUid, isCustomDomain: Boolean(body.isCustomDomain) });
+    }
+    res.json({ ok: true });
   });
 
   // 2. Outbound mail dispatch (Resend or Brevo, with local sandbox fallback)
@@ -296,14 +882,20 @@ async function createServer() {
     }
   });
 
-  // 2b. Portal Enquiry / Workspace Access Request (Brevo/Resend notification or sandbox ack)
+  // 2b. Portal Enquiry / Domain Onboarding Request (logs to Super Admin inbox + optional relay confirmation)
   app.post('/api/enquiry', async (req: Request, res: Response) => {
     try {
       const body = (req.body || {}) as Record<string, unknown>;
       const fullName = sanitizeStr(body.fullName, 100);
-      const email = sanitizeStr(body.email, 254);
+      const email = sanitizeStr(body.email, 254).toLowerCase();
       const phone = sanitizeStr(body.phone, 32);
-      const domain = sanitizeStr(body.domain || 'sunmedx.sbs', 120);
+      const domain = sanitizeStr(body.domain || 'mail.sunmedx.sbs', 120).toLowerCase();
+      const requestedPrefix = sanitizeStr(body.requestedPrefix || 'info', 64).toLowerCase();
+      const requestedTierRaw = sanitizeStr(body.requestedTier || 'pro', 16).toLowerCase();
+      const requestedTier = ['starter', 'pro', 'team'].includes(requestedTierRaw)
+        ? (requestedTierRaw as 'starter' | 'pro' | 'team')
+        : 'pro';
+      const notes = sanitizeStr(body.notes || '', 500);
       const experienceLevel = sanitizeStr(body.experienceLevel, 64);
       const qualification = sanitizeStr(body.qualification, 80);
 
@@ -312,17 +904,35 @@ async function createServer() {
         return;
       }
 
+      const summaryText = [
+        `New Sunmedx Domain Onboarding Enquiry`,
+        `Applicant: ${fullName} <${email}>`,
+        `Phone: ${phone || 'Not provided'}`,
+        `Requested Mailbox: ${requestedPrefix}@${domain}`,
+        `Requested Plan Tier: ${PLAN_LIMITS[requestedTier].label}`,
+        notes ? `Notes: ${notes}` : '',
+        experienceLevel ? `Scale: ${experienceLevel}` : '',
+        qualification ? `Preferred Relay: ${qualification}` : '',
+        ``,
+        `Review and approve this request inside Admin Control -> Domain Enquiries.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      inboundQueue.unshift({
+        id: crypto.randomUUID(),
+        fromEmail: email,
+        fromName: `${fullName} (Domain Enquiry)`,
+        toEmail: process.env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs',
+        subject: `Domain Enquiry: ${requestedPrefix}@${domain} (${PLAN_LIMITS[requestedTier].label})`,
+        bodyText: summaryText,
+        isSpam: false,
+        receivedAt: new Date().toISOString(),
+      });
+      if (inboundQueue.length > 50) inboundQueue.length = 50;
+
       const brevoKey = process.env.BREVO_API_KEY?.trim() || '';
       const resendKey = process.env.RESEND_API_KEY?.trim() || '';
-      const summaryText = [
-        `New Sunmedx Workspace Enquiry`,
-        `Name: ${fullName}`,
-        `Email: ${email}`,
-        `Phone: ${phone || 'Not provided'}`,
-        `Target Domain: ${domain}`,
-        `Team / Experience: ${experienceLevel || 'Not specified'}`,
-        `Track / Role: ${qualification || 'Not specified'}`,
-      ].join('\n');
 
       if (brevoKey) {
         const senderEmail = process.env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
@@ -336,15 +946,15 @@ async function createServer() {
           body: JSON.stringify({
             sender: { name: 'Sunmedx Email Portal', email: senderEmail },
             to: [{ email }],
-            subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
-            textContent: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+            subject: `Sunmedx Email Enquiry Received — ${domain}`,
+            textContent: `Hello ${fullName},\n\nThank you for submitting your custom email enquiry for ${requestedPrefix}@${domain}. Our admin team will review your request shortly.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
           }),
         });
         if (upstream.ok) {
           res.json({
             ok: true,
             mode: 'live',
-            detail: `Enquiry confirmed via Brevo to ${email}.`,
+            detail: `Enquiry submitted for review. Confirmation sent to ${email}.`,
           });
           return;
         }
@@ -361,15 +971,15 @@ async function createServer() {
           body: JSON.stringify({
             from: `Sunmedx Email Portal <${senderEmail}>`,
             to: [email],
-            subject: `Sunmedx Email Enquiry Confirmation — ${domain}`,
-            text: `Hello ${fullName},\n\nThank you for your interest in Sunmedx Email (${domain}). Your enquiry has been logged.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
+            subject: `Sunmedx Email Enquiry Received — ${domain}`,
+            text: `Hello ${fullName},\n\nThank you for submitting your custom email enquiry for ${requestedPrefix}@${domain}. Our admin team will review your request shortly.\n\n${summaryText}\n\nRegards,\nSunmedx Workspace Team`,
           }),
         });
         if (upstream.ok) {
           res.json({
             ok: true,
             mode: 'live',
-            detail: `Enquiry confirmed via Resend to ${email}.`,
+            detail: `Enquiry submitted for review. Confirmation sent to ${email}.`,
           });
           return;
         }
@@ -378,7 +988,7 @@ async function createServer() {
       res.json({
         ok: true,
         mode: 'sandbox',
-        detail: `Enquiry recorded for ${fullName} (${email}).`,
+        detail: `Enquiry logged for manual review (${requestedPrefix}@${domain}).`,
       });
     } catch (err) {
       res.status(500).json({
@@ -484,7 +1094,7 @@ async function createServer() {
     const body = (req.body || {}) as Record<string, unknown>;
     const fromEmail = sanitizeStr(body.fromEmail || body.from, 254);
     const fromName = sanitizeStr(body.fromName || fromEmail.split('@')[0] || 'External Sender', 100);
-    const toEmail = sanitizeStr(body.toEmail || body.to, 254);
+    const toEmail = normalizeEmailAddress(sanitizeStr(body.toEmail || body.to, 254));
     const subject = sanitizeStr(body.subject || '(No Subject)', 240);
     const bodyText = sanitizeStr(body.bodyText || body.text || '', 50000);
 
@@ -505,8 +1115,8 @@ async function createServer() {
     };
 
     inboundQueue.unshift(event);
-    if (inboundQueue.length > 25) {
-      inboundQueue.length = 25;
+    if (inboundQueue.length > 50) {
+      inboundQueue.length = 50;
     }
 
     res.status(202).json({ ok: true, id: event.id, queued: true });
@@ -521,7 +1131,7 @@ async function createServer() {
     const body = (req.body || {}) as Record<string, unknown>;
     const fromEmail = sanitizeStr(body.fromEmail || 'referrals@partnerclinic.org', 254);
     const fromName = sanitizeStr(body.fromName || 'Partner Referral Desk', 100);
-    const toEmail = sanitizeStr(body.toEmail, 254);
+    const toEmail = normalizeEmailAddress(sanitizeStr(body.toEmail, 254));
     const subject = sanitizeStr(body.subject || 'Inbound Test', 240);
     const bodyText = sanitizeStr(body.bodyText || '', 50000);
 
@@ -542,8 +1152,8 @@ async function createServer() {
     };
 
     inboundQueue.unshift(event);
-    if (inboundQueue.length > 25) {
-      inboundQueue.length = 25;
+    if (inboundQueue.length > 50) {
+      inboundQueue.length = 50;
     }
 
     res.status(202).json({ ok: true, id: event.id, queued: true });
@@ -555,7 +1165,8 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error, events: [] });
       return;
     }
-    res.json({ events: inboundQueue });
+    const isVisible = await getCallerVisiblePredicate(authCheck);
+    res.json({ events: inboundQueue.filter(isVisible) });
   });
 
   app.post('/api/webhooks/inbound-events/ack', async (req: Request, res: Response) => {
@@ -564,14 +1175,15 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error });
       return;
     }
+    const isVisible = await getCallerVisiblePredicate(authCheck);
     const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
     const idSet = new Set(ids.filter((id: unknown): id is string => typeof id === 'string'));
     for (let i = inboundQueue.length - 1; i >= 0; i--) {
-      if (idSet.has(inboundQueue[i].id)) {
+      if (idSet.has(inboundQueue[i].id) && isVisible(inboundQueue[i])) {
         inboundQueue.splice(i, 1);
       }
     }
-    res.json({ ok: true, remaining: inboundQueue.length });
+    res.json({ ok: true, remaining: inboundQueue.filter(isVisible).length });
   });
 
   // Vite dev middleware or production static assets

@@ -9,6 +9,7 @@ import {
 import { clampStr, LIMITS, randomId, REGEX } from '../lib/validators';
 import type {
   DriveFile,
+  MailboxRoute,
   MailMessage,
   MailServerStatus,
   OutboundProvider,
@@ -17,6 +18,7 @@ import type {
 
 interface ComposeModalProps {
   profile: UserProfile;
+  mailboxRoutes?: MailboxRoute[];
   driveFiles: DriveFile[];
   serverStatus: MailServerStatus;
   defaultProvider: OutboundProvider;
@@ -29,6 +31,7 @@ interface ComposeModalProps {
 
 export const ComposeModal: React.FC<ComposeModalProps> = ({
   profile,
+  mailboxRoutes = [],
   driveFiles,
   serverStatus,
   defaultProvider,
@@ -300,23 +303,40 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               />
             </div>
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between mb-1 gap-2">
                 <label className="text-xs font-medium text-slate-600">From Email</label>
-                <div className="flex items-center gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setFromEmail('info@sunmedx.sbs')}
-                    className="text-[#211D70] hover:underline cursor-pointer"
-                  >
-                    @sunmedx.sbs
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFromEmail('info@mail.sunmedx.sbs')}
-                    className="text-[#211D70] hover:underline cursor-pointer"
-                  >
-                    @mail.sunmedx.sbs
-                  </button>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] justify-end">
+                  {mailboxRoutes
+                    .filter((r) => r.status === 'active')
+                    .slice(0, 3)
+                    .map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setFromEmail(r.email)}
+                        className="text-[#211D70] hover:underline cursor-pointer font-mono"
+                      >
+                        {r.email}
+                      </button>
+                    ))}
+                  {mailboxRoutes.length === 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setFromEmail('info@sunmedx.sbs')}
+                        className="text-[#211D70] hover:underline cursor-pointer"
+                      >
+                        @sunmedx.sbs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFromEmail('info@mail.sunmedx.sbs')}
+                        className="text-[#211D70] hover:underline cursor-pointer"
+                      >
+                        @mail.sunmedx.sbs
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
               <input
@@ -324,7 +344,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 required
                 value={fromEmail}
                 onChange={(e) => setFromEmail(e.target.value)}
-                placeholder="info@sunmedx.sbs"
+                placeholder="info@mail.sunmedx.sbs"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
               />
             </div>

@@ -285,6 +285,84 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidMailboxRoute(data) {
+      return data.keys().hasAll([
+        'email', 'domainName', 'localPart', 'ownerUid', 'ownerEmail',
+        'isCustomDomain', 'status', 'assignedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'email', 'domainName', 'localPart', 'ownerUid', 'ownerEmail',
+        'isCustomDomain', 'status', 'assignedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      data.domainName is string && data.domainName.size() >= 3 && data.domainName.size() <= 120 &&
+      data.domainName.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.localPart is string && data.localPart.size() >= 1 && data.localPart.size() <= 64 &&
+      data.localPart.matches('^[a-zA-Z0-9._-]+$') &&
+      isValidId(data.ownerUid) &&
+      data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254 &&
+      data.isCustomDomain is bool &&
+      data.status is string && data.status.size() <= 16 && data.status in ['active', 'suspended'] &&
+      data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 254 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDomainEnquiry(data) {
+      return data.keys().hasAll([
+        'applicantName', 'applicantEmail', 'phone', 'requestedDomain', 'requestedPrefix',
+        'requestedTier', 'notes', 'status', 'adminNotes', 'razorpayPaymentLinkUrl',
+        'razorpayPaymentLinkId', 'assignedUid', 'reviewedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'applicantName', 'applicantEmail', 'phone', 'requestedDomain', 'requestedPrefix',
+        'requestedTier', 'notes', 'status', 'adminNotes', 'razorpayPaymentLinkUrl',
+        'razorpayPaymentLinkId', 'assignedUid', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 100 &&
+      data.applicantEmail is string && data.applicantEmail.size() >= 3 && data.applicantEmail.size() <= 254 &&
+      data.applicantEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      data.phone is string && data.phone.size() <= 32 &&
+      data.requestedDomain is string && data.requestedDomain.size() >= 3 && data.requestedDomain.size() <= 120 &&
+      data.requestedDomain.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.requestedPrefix is string && data.requestedPrefix.size() >= 1 && data.requestedPrefix.size() <= 64 &&
+      data.requestedPrefix.matches('^[a-zA-Z0-9._-]+$') &&
+      data.requestedTier is string && data.requestedTier.size() <= 16 && data.requestedTier in ['starter', 'pro', 'team'] &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.status is string && data.status.size() <= 24 &&
+      data.status in ['pending_review', 'awaiting_payment', 'approved', 'provisioned', 'rejected'] &&
+      data.adminNotes is string && data.adminNotes.size() <= 500 &&
+      data.razorpayPaymentLinkUrl is string && data.razorpayPaymentLinkUrl.size() <= 500 &&
+      data.razorpayPaymentLinkId is string && data.razorpayPaymentLinkId.size() <= 128 &&
+      data.assignedUid is string && data.assignedUid.size() <= 128 &&
+      data.reviewedBy is string && data.reviewedBy.size() <= 254 &&
+      (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceSubscription(data, uid) {
+      return data.keys().hasAll([
+        'uid', 'planTier', 'billingStatus', 'razorpayCustomerId', 'razorpaySubscriptionId',
+        'razorpayPaymentId', 'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'planTier', 'billingStatus', 'razorpayCustomerId', 'razorpaySubscriptionId',
+        'razorpayPaymentId', 'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.planTier is string && data.planTier.size() <= 16 && data.planTier in ['starter', 'pro', 'team'] &&
+      data.billingStatus is string && data.billingStatus.size() <= 16 &&
+      data.billingStatus in ['free', 'active', 'pending', 'past_due', 'cancelled'] &&
+      data.razorpayCustomerId is string && data.razorpayCustomerId.size() <= 128 &&
+      data.razorpaySubscriptionId is string && data.razorpaySubscriptionId.size() <= 128 &&
+      data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 128 &&
+      data.maxMailboxes is int && data.maxMailboxes >= 1 && data.maxMailboxes <= 100 &&
+      data.maxCustomDomains is int && data.maxCustomDomains >= 0 && data.maxCustomDomains <= 50 &&
+      data.maxDriveBytes is int && data.maxDriveBytes >= 0 && data.maxDriveBytes <= 107374182400 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // Connection test doc for SDK startup check
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -303,6 +381,105 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['role', 'grantedBy']);
       allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    // Per-recipient mailbox ownership registry
+    match /mailboxRoutes/{routeId} {
+      allow get: if isValidId(routeId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(routeId) &&
+        isValidMailboxRoute(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.token.email_verified == true &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().domainName == 'mail.sunmedx.sbs' &&
+            incoming().isCustomDomain == false &&
+            incoming().status == 'active'
+          )
+        );
+      allow update: if isSignedIn() && isValidId(routeId) &&
+        isValidMailboxRoute(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().domainName == existing().domainName &&
+        incoming().localPart == existing().localPart &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(routeId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+    }
+
+    // Domain onboarding enquiries (public create -> manual admin review)
+    match /domainEnquiries/{enquiryId} {
+      allow get: if isValidId(enquiryId) && (
+        isAdmin() ||
+        (isSignedIn() && request.auth.token.email_verified == true && existing().applicantEmail == request.auth.token.email)
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && request.auth.token.email_verified == true && existing().applicantEmail == request.auth.token.email);
+      allow create: if isValidId(enquiryId) &&
+        isValidDomainEnquiry(incoming()) &&
+        incoming().status == 'pending_review' &&
+        incoming().adminNotes == '' &&
+        incoming().razorpayPaymentLinkUrl == '' &&
+        incoming().razorpayPaymentLinkId == '' &&
+        incoming().assignedUid == '' &&
+        incoming().reviewedBy == '' &&
+        !('reviewedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(enquiryId) &&
+        isValidDomainEnquiry(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status != 'rejected' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'requestedDomain', 'requestedPrefix', 'requestedTier', 'status', 'adminNotes',
+          'razorpayPaymentLinkUrl', 'razorpayPaymentLinkId', 'assignedUid', 'reviewedBy',
+          'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(enquiryId);
+    }
+
+    // Workspace subscription entitlements (admins manage tiers; owners initialize starter)
+    match /subscriptions/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+      allow create: if isValidId(uid) &&
+        isValidWorkspaceSubscription(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(uid) &&
+            incoming().planTier == 'starter' &&
+            incoming().billingStatus == 'free' &&
+            incoming().maxMailboxes == 1 &&
+            incoming().maxCustomDomains == 0 &&
+            incoming().maxDriveBytes == 524288000 &&
+            incoming().razorpayCustomerId == '' &&
+            incoming().razorpaySubscriptionId == '' &&
+            incoming().razorpayPaymentId == ''
+          )
+        );
+      allow update: if isAdmin() && isValidId(uid) &&
+        isValidWorkspaceSubscription(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'planTier', 'billingStatus', 'razorpayCustomerId', 'razorpaySubscriptionId',
+          'razorpayPaymentId', 'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
     // Owner-isolated user profiles and workspace subcollections
@@ -327,7 +504,7 @@ service cloud.firestore {
       match /domains/{domainId} {
         allow get: if (isOwner(uid) || isAdmin()) && isValidId(domainId);
         allow list: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid) && isValidId(domainId) &&
+        allow create: if (isOwner(uid) || isAdmin()) && isValidId(domainId) &&
           isValidDomainConfig(incoming(), uid) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
