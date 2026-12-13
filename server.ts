@@ -14,6 +14,61 @@ const __dirname = path.dirname(__filename);
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+interface LocalFirebaseConfig {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+}
+
+function loadLocalFirebaseConfig(): LocalFirebaseConfig {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as LocalFirebaseConfig;
+    }
+  } catch {
+    // Ignore missing/unreadable local config
+  }
+  return {};
+}
+
+const localFirebaseConfig = loadLocalFirebaseConfig();
+
+function getDevFirebaseConfig() {
+  const apiKey = (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || localFirebaseConfig.apiKey || '').trim();
+  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || localFirebaseConfig.projectId || '').trim();
+  const appId = (process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || localFirebaseConfig.appId || '').trim();
+  const authDomain = (
+    process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+    process.env.FIREBASE_AUTH_DOMAIN ||
+    localFirebaseConfig.authDomain ||
+    (projectId ? `${projectId}.firebaseapp.com` : '')
+  ).trim();
+  const storageBucket = (
+    process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+    process.env.FIREBASE_STORAGE_BUCKET ||
+    localFirebaseConfig.storageBucket ||
+    ''
+  ).trim();
+  const messagingSenderId = (
+    process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+    process.env.FIREBASE_MESSAGING_SENDER_ID ||
+    localFirebaseConfig.messagingSenderId ||
+    ''
+  ).trim();
+  const firestoreDatabaseId = (
+    process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+    process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+    localFirebaseConfig.firestoreDatabaseId ||
+    '(default)'
+  ).trim() || '(default)';
+  return { apiKey, projectId, appId, authDomain, storageBucket, messagingSenderId, firestoreDatabaseId };
+}
+
 interface InboundWebhookEvent {
   id: string;
   fromEmail: string;
@@ -110,7 +165,7 @@ async function verifyDevFirebaseAuth(
     if (payload.exp <= Math.floor(Date.now() / 1000)) {
       return { ok: false, error: 'Authentication token expired.' };
     }
-    const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+    const { projectId } = getDevFirebaseConfig();
     if (projectId && (payload.aud !== projectId || payload.iss !== `https://securetoken.google.com/${projectId}`)) {
       return { ok: false, error: 'Token does not match Firebase project.' };
     }
@@ -156,10 +211,7 @@ async function checkDevCallerIsAdmin(authCheck: {
 }): Promise<boolean> {
   if (!authCheck.emailVerified) return false;
   if (BOOTSTRAP_ADMINS.includes(authCheck.email)) return true;
-  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
-  const dbId =
-    (process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || process.env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() ||
-    '(default)';
+  const { projectId, firestoreDatabaseId: dbId } = getDevFirebaseConfig();
   if (!projectId) return false;
   try {
     const res = await fetch(
@@ -176,10 +228,7 @@ async function fetchDevUserMailboxRoutes(authCheck: {
   uid: string;
   rawToken: string;
 }): Promise<Array<{ email: string; isCustomDomain: boolean }>> {
-  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
-  const dbId =
-    (process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || process.env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() ||
-    '(default)';
+  const { projectId, firestoreDatabaseId: dbId } = getDevFirebaseConfig();
   if (!projectId) return [];
   try {
     const res = await fetch(
@@ -359,30 +408,16 @@ async function createServer() {
 
   // 0. Public Firebase web client configuration (for runtime env parity with Cloudflare Worker)
   app.get('/api/firebase-config', (_req: Request, res: Response) => {
-    const apiKey = (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
-    const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
-    const appId = (process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || '').trim();
+    const cfg = getDevFirebaseConfig();
     res.json({
-      configured: Boolean(apiKey && projectId && appId),
-      apiKey,
-      authDomain: (
-        process.env.VITE_FIREBASE_AUTH_DOMAIN ||
-        process.env.FIREBASE_AUTH_DOMAIN ||
-        (projectId ? `${projectId}.firebaseapp.com` : '')
-      ).trim(),
-      projectId,
-      storageBucket: (process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || '').trim(),
-      messagingSenderId: (
-        process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
-        process.env.FIREBASE_MESSAGING_SENDER_ID ||
-        ''
-      ).trim(),
-      appId,
-      firestoreDatabaseId: (
-        process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
-        process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
-        ''
-      ).trim(),
+      configured: Boolean(cfg.apiKey && cfg.projectId && cfg.appId),
+      apiKey: cfg.apiKey,
+      authDomain: cfg.authDomain,
+      projectId: cfg.projectId,
+      storageBucket: cfg.storageBucket,
+      messagingSenderId: cfg.messagingSenderId,
+      appId: cfg.appId,
+      firestoreDatabaseId: cfg.firestoreDatabaseId === '(default)' ? '' : cfg.firestoreDatabaseId,
     });
   });
 

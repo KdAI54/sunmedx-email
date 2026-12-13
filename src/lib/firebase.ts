@@ -4,7 +4,6 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
-  initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -62,13 +61,7 @@ function initFirebase(cfg: FirebaseAppletConfig): void {
     ? ''
     : cfg.firestoreDatabaseId.trim();
   appInstance = getApps()[0] ?? initializeApp(cfg);
-  try {
-    db = cleanDbId
-      ? initializeFirestore(appInstance, { experimentalForceLongPolling: true }, cleanDbId)
-      : initializeFirestore(appInstance, { experimentalForceLongPolling: true });
-  } catch {
-    db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
-  }
+  db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
   auth = getAuth(appInstance);
   activeDatabaseId = cleanDbId || '(default)';
   isFirebaseConfigured = true;
