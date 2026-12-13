@@ -139,7 +139,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     const cleanBody = clampStr(bodyText, LIMITS.BODY_MAX);
 
     if (!REGEX.EMAIL.test(cleanFromEmail)) {
-      setErrorMsg('Please enter a valid From email address (e.g. info@sunmedx.sbs).');
+      setErrorMsg('Please enter a valid From email address (e.g. info@mail.sunmedx.sbs).');
       return;
     }
     if (!REGEX.EMAIL.test(cleanTo)) {
@@ -320,22 +320,13 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                       </button>
                     ))}
                   {mailboxRoutes.length === 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setFromEmail(`${profile.senderLocalPart}@sunmedx.sbs`)}
-                        className="text-[#211D70] hover:underline cursor-pointer"
-                      >
-                        @sunmedx.sbs
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFromEmail(`${profile.senderLocalPart}@mail.sunmedx.sbs`)}
-                        className="text-[#211D70] hover:underline cursor-pointer"
-                      >
-                        @mail.sunmedx.sbs
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => setFromEmail(`${profile.senderLocalPart}@mail.sunmedx.sbs`)}
+                      className="text-[#211D70] hover:underline cursor-pointer"
+                    >
+                      @mail.sunmedx.sbs
+                    </button>
                   )}
                 </div>
               </div>

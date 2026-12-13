@@ -56,7 +56,7 @@ const enquiryPaymentsMap = new Map<
   { enquiryId: string; paymentLinkId: string; paymentId: string; planTier: string; paidAt: string }
 >();
 
-const BOOTSTRAP_ADMINS = ['admin@mail.sunmedx.sbs', 'sunmedx@mail.sunmedx.sbs', 'gml87518@gmail.com'];
+const BOOTSTRAP_ADMINS = ['gml87518@gmail.com', 'krishnadigitalai@gmail.com'];
 
 const PLAN_LIMITS: Record<
   'starter' | 'pro' | 'team',
@@ -817,7 +817,7 @@ async function createServer() {
       }
 
       if (chosen === 'brevo') {
-        const effectiveFromEmail = fromEmail || process.env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+        const effectiveFromEmail = fromEmail || process.env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
         const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
         const brevoAttachments = rawAttachments
           .filter((item): item is { filename: string; contentText: string } =>
@@ -903,6 +903,10 @@ async function createServer() {
         res.status(400).json({ ok: false, error: 'Please enter a valid full name and email address.' });
         return;
       }
+      if (domain === 'sunmedx.sbs') {
+        res.status(400).json({ ok: false, error: 'Root domain sunmedx.sbs is reserved. Use mail.sunmedx.sbs or another custom domain.' });
+        return;
+      }
 
       const summaryText = [
         `New Sunmedx Domain Onboarding Enquiry`,
@@ -923,7 +927,7 @@ async function createServer() {
         id: crypto.randomUUID(),
         fromEmail: email,
         fromName: `${fullName} (Domain Enquiry)`,
-        toEmail: 'admin@mail.sunmedx.sbs',
+        toEmail: 'alerts@mail.sunmedx.sbs',
         subject: `Domain Enquiry: ${requestedPrefix}@${domain} (${PLAN_LIMITS[requestedTier].label})`,
         bodyText: summaryText,
         isSpam: false,
@@ -935,7 +939,7 @@ async function createServer() {
       const resendKey = process.env.RESEND_API_KEY?.trim() || '';
 
       if (brevoKey) {
-        const senderEmail = process.env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+        const senderEmail = process.env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
         const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
           method: 'POST',
           headers: {
@@ -961,7 +965,7 @@ async function createServer() {
       }
 
       if (resendKey) {
-        const senderEmail = process.env.RESEND_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+        const senderEmail = process.env.RESEND_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
         const upstream = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: {

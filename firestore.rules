@@ -39,7 +39,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() &&
         request.auth.token.email_verified == true && (
-        (request.auth.token.email is string && request.auth.token.email.lower() in ['admin@mail.sunmedx.sbs', 'sunmedx@mail.sunmedx.sbs', 'gml87518@gmail.com']) ||
+        (request.auth.token.email is string && request.auth.token.email.lower() in ['gml87518@gmail.com', 'krishnadigitalai@gmail.com']) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -87,6 +87,7 @@ service cloud.firestore {
       data.ownerUid == uid &&
       data.domainName is string && data.domainName.size() >= 3 && data.domainName.size() <= 120 &&
       data.domainName.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.domainName.lower() != 'sunmedx.sbs' &&
       data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
       data.senderPrefix is string && data.senderPrefix.size() >= 1 && data.senderPrefix.size() <= 64 &&
       data.senderPrefix.matches('^[a-zA-Z0-9._-]+$') &&
@@ -297,6 +298,7 @@ service cloud.firestore {
       data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
       data.domainName is string && data.domainName.size() >= 3 && data.domainName.size() <= 120 &&
       data.domainName.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.domainName.lower() != 'sunmedx.sbs' &&
       data.localPart is string && data.localPart.size() >= 1 && data.localPart.size() <= 64 &&
       data.localPart.matches('^[a-zA-Z0-9._-]+$') &&
       isValidId(data.ownerUid) &&
@@ -324,6 +326,7 @@ service cloud.firestore {
       data.phone is string && data.phone.size() <= 32 &&
       data.requestedDomain is string && data.requestedDomain.size() >= 3 && data.requestedDomain.size() <= 120 &&
       data.requestedDomain.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$') &&
+      data.requestedDomain.lower() != 'sunmedx.sbs' &&
       data.requestedPrefix is string && data.requestedPrefix.size() >= 1 && data.requestedPrefix.size() <= 64 &&
       data.requestedPrefix.matches('^[a-zA-Z0-9._-]+$') &&
       data.requestedTier is string && data.requestedTier.size() <= 16 && data.requestedTier in ['starter', 'pro', 'team'] &&

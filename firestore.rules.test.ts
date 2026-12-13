@@ -28,7 +28,7 @@ export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
     collectionPath: '/admins/adm1',
     operation: 'create',
     auth: { uid: 'userA', emailVerified: false },
-    payload: { uid: 'adm1', email: 'admin@mail.sunmedx.sbs', role: 'super_admin' },
+    payload: { uid: 'adm1', email: 'krishnadigitalai@gmail.com', role: 'super_admin' },
     expectedResult: 'PERMISSION_DENIED',
   },
   {

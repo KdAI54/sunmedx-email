@@ -870,7 +870,7 @@ function SunmedxWorkspace() {
 
   const unreadCount = messages.filter((m) => m.folder === 'inbox' && !m.isRead).length;
   const spamCount = messages.filter((m) => m.folder === 'spam').length;
-  const activeDomain = domains[0]?.domainName || profile.activeDomain || 'sunmedx.sbs';
+  const activeDomain = domains[0]?.domainName || profile.activeDomain || 'mail.sunmedx.sbs';
   const activePrefix = domains[0]?.senderPrefix || profile.senderLocalPart;
   const storedProvider = domains[0]?.preferredProvider;
   const preferredProvider =

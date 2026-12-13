@@ -213,6 +213,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const handleSavePrimaryConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (domainName.trim().toLowerCase() === 'sunmedx.sbs') {
+      onNotify('error', 'Root domain sunmedx.sbs is reserved and email-free. Keep mail.sunmedx.sbs or enter another custom domain.');
+      return;
+    }
     setSavingDomain(true);
     try {
       const targetId = primaryDomain?.id || 'primary_domain';
@@ -302,7 +306,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     e.preventDefault();
     const clean = extraDomain.trim().toLowerCase();
     if (!REGEX.DOMAIN.test(clean)) {
-      onNotify('error', 'Enter a valid domain such as clinic.sunmedx.com.');
+      onNotify('error', 'Enter a valid domain such as clinic.com.');
+      return;
+    }
+    if (clean === 'sunmedx.sbs') {
+      onNotify('error', 'Root domain sunmedx.sbs is reserved and email-free. Use mail.sunmedx.sbs or another custom domain.');
       return;
     }
     const customDomainCount = domains.filter(
@@ -1650,7 +1658,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               Isolated Super Admins &amp; Roster
             </h2>
             <p className="text-xs text-slate-500">
-              Bootstrap Super Admins are strictly isolated from standard subscriber mailboxes like <code className="font-mono">info@mail.sunmedx.sbs</code>. Revoke any legacy delegated admin entry below if needed.
+              Project Owner Super Admins are strictly isolated from standard subscriber mailboxes like <code className="font-mono">info@mail.sunmedx.sbs</code> and <code className="font-mono">leads@mail.sunmedx.sbs</code>. Revoke any legacy delegated admin entry below if needed.
             </p>
             <div className="divide-y divide-slate-100 text-xs">
               {BOOTSTRAP_ADMIN_EMAILS.map((admEmail) => (
@@ -1659,7 +1667,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <div className="font-medium text-slate-900">
                       {admEmail === PRIMARY_ADMIN_EMAIL ? `${PRIMARY_OWNER_NAME} <${admEmail}>` : admEmail}
                     </div>
-                    <div className="text-slate-500">Bootstrap Super Admin · Isolated Role</div>
+                    <div className="text-slate-500">Project Owner · Bootstrap Super Admin</div>
                   </div>
                   <span className="font-mono text-[#211D70] font-medium">super_admin</span>
                 </div>

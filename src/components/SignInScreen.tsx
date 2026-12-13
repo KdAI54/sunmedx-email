@@ -524,10 +524,10 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
 
               <div className="w-fit overflow-hidden border border-[#211D70]/15 bg-white">
                 <div className="bg-[#D13D47] px-5 py-1 text-xs font-bold text-white tracking-wide">
-                  Active Domains
+                  Active Mail Domain
                 </div>
                 <div className="bg-[#F9C82D] px-5 py-1.5 text-sm font-bold text-[#211D70] font-mono">
-                  mail.sunmedx.sbs · sunmedx.sbs
+                  mail.sunmedx.sbs
                 </div>
               </div>
 
@@ -948,7 +948,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
               <div className="space-y-2 md:border-l md:border-slate-200 md:pl-8">
                 <div className="text-xs font-semibold text-[#211D70]">Isolated Super Admin Console</div>
                 <h3 className="font-display text-lg font-bold text-slate-900">
-                  Dedicated Platform Operations (admin@ / sunmedx@)
+                  Dedicated Project Owner Console
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
                   Reviews incoming Domain Enquiries, dispatches Razorpay payment links, provisions custom domains or pre-signup address claims, and monitors unclaimed catch-all traffic separately from daily mailboxes.

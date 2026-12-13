@@ -250,7 +250,7 @@ async function verifyFirebaseAuth(
   }
 }
 
-const BOOTSTRAP_ADMINS = ['admin@mail.sunmedx.sbs', 'sunmedx@mail.sunmedx.sbs', 'gml87518@gmail.com'];
+const BOOTSTRAP_ADMINS = ['gml87518@gmail.com', 'krishnadigitalai@gmail.com'];
 
 const PLAN_LIMITS: Record<'starter' | 'pro' | 'team', { maxMailboxes: number; maxCustomDomains: number; maxDriveBytes: number; pricePaise: number; label: string }> = {
   starter: { maxMailboxes: 1, maxCustomDomains: 0, maxDriveBytes: 500 * 1024 * 1024, pricePaise: 0, label: 'Starter' },
@@ -753,7 +753,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
     }
 
     if (chosen === 'brevo') {
-      const effectiveFromEmail = fromEmail || env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+      const effectiveFromEmail = fromEmail || env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const brevoAttachments = rawAttachments
         .filter((item): item is { filename: string; contentText: string } =>
@@ -805,7 +805,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
     }
 
     if (chosen === 'cloudflare' && env.EMAIL) {
-      const configuredCfFrom = env.CLOUDFLARE_FROM_EMAIL?.trim() || 'admin@mail.sunmedx.sbs';
+      const configuredCfFrom = env.CLOUDFLARE_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
       const effectiveFromEmail = fromEmail || configuredCfFrom;
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const cfAttachments = rawAttachments
@@ -1040,6 +1040,12 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         { status: 400 }
       );
     }
+    if (domain === 'sunmedx.sbs') {
+      return Response.json(
+        { ok: false, error: 'Root domain sunmedx.sbs is reserved. Use mail.sunmedx.sbs or another custom domain.' },
+        { status: 400 }
+      );
+    }
 
     const summaryText = [
       `New Sunmedx Domain Onboarding Enquiry`,
@@ -1063,7 +1069,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         id: crypto.randomUUID(),
         fromEmail: email,
         fromName: `${fullName} (Domain Enquiry)`,
-        toEmail: 'admin@mail.sunmedx.sbs',
+        toEmail: 'alerts@mail.sunmedx.sbs',
         subject: `Domain Enquiry: ${requestedPrefix}@${domain} (${PLAN_LIMITS[requestedTier].label})`,
         bodyText: summaryText,
         isSpam: false,
@@ -1078,7 +1084,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         await env.EMAIL.send({
           to: adminAlertTarget,
           from: {
-            email: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'admin@mail.sunmedx.sbs',
+            email: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs',
             name: 'Sunmedx Enquiries',
           },
           subject: `New Domain Enquiry: ${requestedPrefix}@${domain}`,
@@ -1093,7 +1099,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
     const resendKey = env.RESEND_API_KEY?.trim() || '';
 
     if (brevoKey) {
-      const senderEmail = env.BREVO_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+      const senderEmail = env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
       const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: {
@@ -1118,7 +1124,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
     }
 
     if (resendKey) {
-      const senderEmail = env.RESEND_FROM_EMAIL?.trim() || 'info@sunmedx.sbs';
+      const senderEmail = env.RESEND_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
       const upstream = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -1904,7 +1910,7 @@ export default {
   async email(message: InboundEmailMessage, env: Env): Promise<void> {
     let fromEmail = sanitizeStr(message.from, 254);
     let fromName = fromEmail.split('@')[0] || 'External Sender';
-    const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'admin@mail.sunmedx.sbs';
+    const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'alerts@mail.sunmedx.sbs';
     let subject = sanitizeStr(message.headers?.get('subject') || '(No Subject)', 240);
     let bodyText = '';
 

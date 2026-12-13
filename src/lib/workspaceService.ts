@@ -38,13 +38,19 @@ import type {
   WorkspaceSubscription,
 } from '../types/workspace';
 
-export const PRIMARY_ADMIN_EMAIL = 'admin@mail.sunmedx.sbs';
-export const PRIMARY_OWNER_NAME = 'SunMedx Admin';
+export const PRIMARY_ADMIN_EMAIL = 'gml87518@gmail.com';
+export const PRIMARY_OWNER_NAME = 'SunMedx Owner';
+export const RESERVED_ROOT_DOMAIN = 'sunmedx.sbs';
 export const BOOTSTRAP_ADMIN_EMAILS = [
-  'admin@mail.sunmedx.sbs',
-  'sunmedx@mail.sunmedx.sbs',
   'gml87518@gmail.com',
+  'krishnadigitalai@gmail.com',
 ] as const;
+
+export function assertAllowedMailDomain(domain: string): void {
+  if (domain.trim().toLowerCase() === RESERVED_ROOT_DOMAIN) {
+    throw new Error('Root domain sunmedx.sbs is reserved and kept email-free. Use mail.sunmedx.sbs or another custom domain.');
+  }
+}
 
 export function isBootstrapAdminEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -110,7 +116,8 @@ export async function updateWorkspaceProfile(
   try {
     const domain = clampStr(updates.activeDomain.toLowerCase(), LIMITS.DOMAIN_MAX);
     const localPart = clampStr(updates.senderLocalPart.toLowerCase(), LIMITS.LOCAL_PART_MAX);
-    if (!REGEX.DOMAIN.test(domain)) throw new Error('Enter a valid custom domain such as sunmedx.sbs.');
+    if (!REGEX.DOMAIN.test(domain)) throw new Error('Enter a valid custom domain such as mail.sunmedx.sbs or clinic.com.');
+    assertAllowedMailDomain(domain);
     if (!REGEX.LOCAL_PART.test(localPart)) throw new Error('Sender prefix can only contain letters, numbers, dots, underscores, or hyphens.');
 
     await updateDoc(doc(db, 'users', uid), {
@@ -135,7 +142,8 @@ export async function saveDomainConfig(
   try {
     const domainName = clampStr(input.domainName.toLowerCase(), LIMITS.DOMAIN_MAX);
     const senderPrefix = clampStr(input.senderPrefix.toLowerCase(), LIMITS.LOCAL_PART_MAX);
-    if (!REGEX.DOMAIN.test(domainName)) throw new Error('Enter a valid domain name (e.g. sunmedx.com).');
+    if (!REGEX.DOMAIN.test(domainName)) throw new Error('Enter a valid domain name (e.g. mail.sunmedx.sbs or clinic.com).');
+    assertAllowedMailDomain(domainName);
     if (!REGEX.LOCAL_PART.test(senderPrefix)) throw new Error('Invalid sender prefix.');
 
     const ref = doc(db, 'users', uid, 'domains', domainId);
@@ -718,11 +726,11 @@ export async function seedStarterWorkspace(profile: UserProfile): Promise<void> 
       {
         folder: 'inbox',
         threadId: randomId('thr'),
-        fromEmail: 'onboarding@sunmedx.sbs',
+        fromEmail: 'onboarding@mail.sunmedx.sbs',
         fromName: 'Sunmedx Setup',
         toEmail: senderAddress,
-        subject: 'Welcome to Sunmedx Email — sunmedx.sbs Connected',
-        snippet: 'Your custom-domain inbox on sunmedx.sbs, Brevo relay, calendar, and Drive vault are ready.',
+        subject: 'Welcome to Sunmedx Email — mail.sunmedx.sbs Connected',
+        snippet: 'Your custom-domain inbox on mail.sunmedx.sbs, Brevo relay, calendar, and Drive vault are ready.',
         bodyText: `Hello ${profile.displayName},\n\nYour Sunmedx Email workspace is configured for ${profile.activeDomain}.\n\nWhat is ready right now:\n1. Outbound Mail: Send messages through Brevo (or Resend) using your custom domain (${profile.activeDomain}).\n2. Inbound Routing: Connect Cloudflare Email Routing under Domain & Relay.\n3. Calendar & Booking Links: Share your public scheduling link so patients or clients can pick open slots.\n4. Cloud Drive: Upload intake forms, templates, or reports and attach or share them in one click.\n\nBest,\nSunmedx Team`,
         isRead: false,
         isStarred: true,
@@ -750,8 +758,8 @@ export async function seedStarterWorkspace(profile: UserProfile): Promise<void> 
         threadId: randomId('thr'),
         fromEmail: senderAddress,
         fromName: profile.displayName,
-        toEmail: 'ops@sunmedx.sbs',
-        subject: 'Brevo & Cloudflare Email Routing Verification for sunmedx.sbs',
+        toEmail: 'ops@mail.sunmedx.sbs',
+        subject: 'Brevo & Cloudflare Email Routing Verification for mail.sunmedx.sbs',
         snippet: 'Confirming MX and Brevo SPF/DKIM alignment for custom-domain mail dispatch.',
         bodyText: `Team,\n\nWe are verifying Cloudflare Email Routing for inbound mail and Brevo API delivery on ${profile.activeDomain}.\n\nBest,\n${profile.displayName}`,
         isRead: true,
@@ -781,7 +789,7 @@ export async function seedStarterWorkspace(profile: UserProfile): Promise<void> 
       startMinutes: 600,
       durationMinutes: 45,
       timezone: profile.timezone,
-      attendeeEmail: 'ops@sunmedx.sbs',
+      attendeeEmail: 'ops@mail.sunmedx.sbs',
       attendeeName: 'Operations Team',
       source: 'manual',
       status: 'confirmed',
@@ -1007,6 +1015,7 @@ export async function claimSharedMailboxRoute(params: {
   if (!REGEX.LOCAL_PART.test(localPart) || !REGEX.DOMAIN.test(domainName)) {
     throw new Error('Mailbox prefix or domain contains unsupported characters.');
   }
+  assertAllowedMailDomain(domainName);
   const routeId = emailToRouteDocId(normalizedEmail);
   const path = `mailboxRoutes/${routeId}`;
   const ref = doc(db, 'mailboxRoutes', routeId);
@@ -1183,6 +1192,9 @@ export async function submitDomainEnquiryDoc(params: {
   if (!REGEX.DOMAIN.test(requestedDomain)) {
     return { ok: false, error: 'Enter a valid domain such as mail.sunmedx.sbs or clinic.com.' };
   }
+  if (requestedDomain === RESERVED_ROOT_DOMAIN) {
+    return { ok: false, error: 'Root domain sunmedx.sbs is reserved and email-free. Use mail.sunmedx.sbs or another custom domain.' };
+  }
   if (!REGEX.LOCAL_PART.test(requestedPrefix)) {
     return { ok: false, error: 'Prefix may only contain letters, numbers, dots, underscores, or hyphens.' };
   }
@@ -1352,6 +1364,7 @@ export async function provisionEnquiryWorkspace(params: {
   if (!REGEX.EMAIL.test(assignedEmail)) {
     throw new Error('Assigned prefix and domain must form a valid email address.');
   }
+  assertAllowedMailDomain(domain);
 
   if (cleanTargetUid) {
     await updateUserSubscriptionAdmin(
