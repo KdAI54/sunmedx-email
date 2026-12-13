@@ -885,7 +885,7 @@ function SunmedxWorkspace() {
     { id: 'calendar', label: 'Calendar', icon: <Calendar className="w-4 h-4" /> },
     { id: 'drive', label: 'Drive', icon: <FolderKanban className="w-4 h-4" /> },
     { id: 'billing', label: 'Plans & Billing', icon: <CreditCard className="w-4 h-4" /> },
-    { id: 'admin', label: 'Admin Control', icon: <ShieldCheck className="w-4 h-4" /> },
+    { id: 'admin', label: isAdmin ? 'Admin Control' : 'Domain & Relay', icon: <ShieldCheck className="w-4 h-4" /> },
   ];
 
   const folderItems: Array<{ id: MailFolder; label: string; icon: React.ReactNode; count?: number }> = [
@@ -899,8 +899,8 @@ function SunmedxWorkspace() {
   ];
 
   const sidebarContent = (
-    <div className="h-full flex flex-col justify-between p-4 bg-[#211D70] text-white border-r border-[#2F3A95] w-64">
-      <div className="space-y-5">
+    <div className="h-full flex flex-col p-4 bg-[#211D70] text-white border-r border-[#2F3A95] w-64 overflow-hidden">
+      <div className="shrink-0 space-y-4 pb-4">
         <div className="flex items-center justify-between px-1">
           <SunmedxLogo variant="dark" size="sm" />
           <button
@@ -923,7 +923,9 @@ function SunmedxWorkspace() {
           <PenSquare className="w-4 h-4" />
           <span>Compose</span>
         </button>
+      </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-4 pb-3">
         <nav className="space-y-1">
           {navItems.map((item) => {
             const active = section === item.id;
@@ -983,14 +985,14 @@ function SunmedxWorkspace() {
         )}
       </div>
 
-      <div className="pt-4 border-t border-white/15 space-y-1 px-1">
+      <div className="shrink-0 pt-3.5 mt-1 border-t border-white/15 space-y-1.5 px-1">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-white truncate">{profile.displayName}</span>
-          <span className="text-[10px] font-semibold uppercase text-[#F8C72E] shrink-0">
-            {activePlan.id}
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-[#F8C72E] shrink-0">
+            {isAdmin ? 'Super Admin' : activePlan.name}
           </span>
         </div>
-        <div className="text-[11px] font-mono text-[#F8C72E] truncate">
+        <div className="text-[11px] font-mono text-slate-200 truncate">
           {userOwnedRoutes[0]?.email || `${activePrefix}@${activeDomain}`}
         </div>
       </div>
@@ -999,11 +1001,11 @@ function SunmedxWorkspace() {
 
   return (
     <div className="h-screen bg-slate-50 flex overflow-hidden">
-      <aside className="hidden lg:block shrink-0">{sidebarContent}</aside>
+      <aside className="hidden lg:block h-full shrink-0">{sidebarContent}</aside>
 
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="relative z-10">{sidebarContent}</div>
+          <div className="relative z-10 h-full">{sidebarContent}</div>
           <div
             className="flex-1 bg-slate-900/30"
             onClick={() => setMobileNavOpen(false)}
@@ -1026,7 +1028,9 @@ function SunmedxWorkspace() {
               <span className="mx-2 text-slate-300">/</span>
               <span className="capitalize text-slate-700">
                 {section === 'admin'
-                  ? 'Admin Control'
+                  ? isAdmin
+                    ? 'Admin Control'
+                    : 'Domain & Relay'
                   : section === 'billing'
                   ? 'Plans & Billing'
                   : section}
@@ -1047,7 +1051,13 @@ function SunmedxWorkspace() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Search ${section}...`}
+                placeholder={
+                  section === 'admin'
+                    ? isAdmin
+                      ? 'Search admin...'
+                      : 'Search domain & relay...'
+                    : `Search ${section}...`
+                }
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 focus:bg-white"
               />
             </div>

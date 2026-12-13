@@ -56,7 +56,7 @@ const enquiryPaymentsMap = new Map<
   { enquiryId: string; paymentLinkId: string; paymentId: string; planTier: string; paidAt: string }
 >();
 
-const BOOTSTRAP_ADMINS = ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'];
+const BOOTSTRAP_ADMINS = ['admin@mail.sunmedx.sbs', 'sunmedx@mail.sunmedx.sbs', 'gml87518@gmail.com'];
 
 const PLAN_LIMITS: Record<
   'starter' | 'pro' | 'team',
@@ -890,7 +890,7 @@ async function createServer() {
       const email = sanitizeStr(body.email, 254).toLowerCase();
       const phone = sanitizeStr(body.phone, 32);
       const domain = sanitizeStr(body.domain || 'mail.sunmedx.sbs', 120).toLowerCase();
-      const requestedPrefix = sanitizeStr(body.requestedPrefix || 'info', 64).toLowerCase();
+      const requestedPrefix = sanitizeStr(body.requestedPrefix || 'clinic', 64).toLowerCase();
       const requestedTierRaw = sanitizeStr(body.requestedTier || 'pro', 16).toLowerCase();
       const requestedTier = ['starter', 'pro', 'team'].includes(requestedTierRaw)
         ? (requestedTierRaw as 'starter' | 'pro' | 'team')
@@ -923,7 +923,7 @@ async function createServer() {
         id: crypto.randomUUID(),
         fromEmail: email,
         fromName: `${fullName} (Domain Enquiry)`,
-        toEmail: process.env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs',
+        toEmail: 'admin@mail.sunmedx.sbs',
         subject: `Domain Enquiry: ${requestedPrefix}@${domain} (${PLAN_LIMITS[requestedTier].label})`,
         bodyText: summaryText,
         isSpam: false,

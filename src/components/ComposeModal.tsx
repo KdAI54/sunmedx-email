@@ -323,14 +323,14 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                     <>
                       <button
                         type="button"
-                        onClick={() => setFromEmail('info@sunmedx.sbs')}
+                        onClick={() => setFromEmail(`${profile.senderLocalPart}@sunmedx.sbs`)}
                         className="text-[#211D70] hover:underline cursor-pointer"
                       >
                         @sunmedx.sbs
                       </button>
                       <button
                         type="button"
-                        onClick={() => setFromEmail('info@mail.sunmedx.sbs')}
+                        onClick={() => setFromEmail(`${profile.senderLocalPart}@mail.sunmedx.sbs`)}
                         className="text-[#211D70] hover:underline cursor-pointer"
                       >
                         @mail.sunmedx.sbs
@@ -344,7 +344,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 required
                 value={fromEmail}
                 onChange={(e) => setFromEmail(e.target.value)}
-                placeholder="info@mail.sunmedx.sbs"
+                placeholder={defaultFromEmail}
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
               />
             </div>

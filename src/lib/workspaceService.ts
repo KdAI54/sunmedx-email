@@ -38,9 +38,13 @@ import type {
   WorkspaceSubscription,
 } from '../types/workspace';
 
-export const PRIMARY_ADMIN_EMAIL = 'info@mail.sunmedx.sbs';
-export const PRIMARY_OWNER_NAME = 'SunMedx mail';
-export const BOOTSTRAP_ADMIN_EMAILS = ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'] as const;
+export const PRIMARY_ADMIN_EMAIL = 'admin@mail.sunmedx.sbs';
+export const PRIMARY_OWNER_NAME = 'SunMedx Admin';
+export const BOOTSTRAP_ADMIN_EMAILS = [
+  'admin@mail.sunmedx.sbs',
+  'sunmedx@mail.sunmedx.sbs',
+  'gml87518@gmail.com',
+] as const;
 
 export function isBootstrapAdminEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -58,14 +62,14 @@ export async function ensureWorkspaceProfile(user: User): Promise<UserProfile> {
     }
 
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    const normalizedEmail = (user.email || 'info@mail.sunmedx.sbs').trim().toLowerCase();
-    const localPartRaw = normalizedEmail.split('@')[0] || 'info';
-    const localPart = localPartRaw.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, LIMITS.LOCAL_PART_MAX) || 'info';
+    const normalizedEmail = (user.email || 'user@mail.sunmedx.sbs').trim().toLowerCase();
+    const localPartRaw = normalizedEmail.split('@')[0] || 'member';
+    const localPart = localPartRaw.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, LIMITS.LOCAL_PART_MAX) || 'member';
     const isPrimaryOwner = normalizedEmail === PRIMARY_ADMIN_EMAIL;
 
     const profile: UserProfile = {
       uid: user.uid,
-      email: clampStr(user.email || PRIMARY_ADMIN_EMAIL, LIMITS.EMAIL_MAX),
+      email: clampStr(user.email || normalizedEmail, LIMITS.EMAIL_MAX),
       displayName: clampStr(user.displayName || (isPrimaryOwner ? PRIMARY_OWNER_NAME : ''), LIMITS.NAME_MAX) || localPart,
       activeDomain: 'mail.sunmedx.sbs',
       senderLocalPart: localPart,
@@ -719,7 +723,7 @@ export async function seedStarterWorkspace(profile: UserProfile): Promise<void> 
         toEmail: senderAddress,
         subject: 'Welcome to Sunmedx Email — sunmedx.sbs Connected',
         snippet: 'Your custom-domain inbox on sunmedx.sbs, Brevo relay, calendar, and Drive vault are ready.',
-        bodyText: `Hello ${profile.displayName},\n\nYour Sunmedx Email workspace is configured for ${profile.activeDomain}.\n\nWhat is ready right now:\n1. Outbound Mail: Send messages through Brevo (or Resend) using your custom domain (${profile.activeDomain}).\n2. Inbound Routing: Connect Cloudflare Email Routing using the worker script in Admin Control.\n3. Calendar & Booking Links: Share your public scheduling link so patients or clients can pick open slots.\n4. Cloud Drive: Upload intake forms, templates, or reports and attach or share them in one click.\n\nBest,\nSunmedx Team`,
+        bodyText: `Hello ${profile.displayName},\n\nYour Sunmedx Email workspace is configured for ${profile.activeDomain}.\n\nWhat is ready right now:\n1. Outbound Mail: Send messages through Brevo (or Resend) using your custom domain (${profile.activeDomain}).\n2. Inbound Routing: Connect Cloudflare Email Routing under Domain & Relay.\n3. Calendar & Booking Links: Share your public scheduling link so patients or clients can pick open slots.\n4. Cloud Drive: Upload intake forms, templates, or reports and attach or share them in one click.\n\nBest,\nSunmedx Team`,
         isRead: false,
         isStarred: true,
         deliveryStatus: 'received',
@@ -1159,7 +1163,7 @@ export async function submitDomainEnquiryDoc(params: {
     LIMITS.DOMAIN_MAX
   );
   const requestedPrefix = clampStr(
-    (params.requestedPrefix || 'info').toLowerCase(),
+    (params.requestedPrefix || 'clinic').toLowerCase(),
     LIMITS.LOCAL_PART_MAX
   );
   const notesCombined = clampStr(

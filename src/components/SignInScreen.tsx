@@ -11,10 +11,10 @@ import {
   updatePassword,
   updateProfile,
 } from 'firebase/auth';
-import { CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, X } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { PLAN_CATALOG } from '../lib/plans';
-import { PRIMARY_ADMIN_EMAIL, PRIMARY_OWNER_NAME, submitDomainEnquiryDoc } from '../lib/workspaceService';
+import { submitDomainEnquiryDoc } from '../lib/workspaceService';
 import type { PlanTier } from '../types/workspace';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -28,6 +28,8 @@ interface SignInScreenProps {
   onRetryProfile?: () => void;
   onSignOutPending?: () => void;
 }
+
+type LandingTab = 'workspace' | 'features' | 'pricing';
 
 function formatAuthError(err: unknown): { message: string; canUseRedirect: boolean } {
   const code =
@@ -104,6 +106,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   onRetryProfile,
   onSignOutPending,
 }) => {
+  const [landingTab, setLandingTab] = useState<LandingTab>('workspace');
   const [authTab, setAuthTab] = useState<'google' | 'email'>('google');
   const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
   const [authEmail, setAuthEmail] = useState('');
@@ -161,12 +164,12 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
     }
   };
 
-  // Separate Enquiry Modal State
+  // Domain Enquiry Modal State
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [domain, setDomain] = useState('mail.sunmedx.sbs');
-  const [requestedPrefix, setRequestedPrefix] = useState('info');
+  const [requestedPrefix, setRequestedPrefix] = useState('clinic');
   const [requestedTier, setRequestedTier] = useState<PlanTier>('pro');
   const [notes, setNotes] = useState('');
   const [experienceLevel, setExperienceLevel] = useState('');
@@ -184,6 +187,25 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       setErrorMsg(formatted.message);
     });
   }, []);
+
+  const switchLandingTab = (tab: LandingTab) => {
+    setLandingTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openEnquiryWithTier = (tier: PlanTier = 'pro') => {
+    setRequestedTier(tier);
+    setEnquiryStatus(null);
+    setEnquiryOpen(true);
+  };
+
+  const goToEmailSignup = () => {
+    setAuthTab('email');
+    setEmailMode('signup');
+    setErrorMsg(null);
+    setLandingTab('workspace');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleGoogleSignIn = async () => {
     if (!auth) {
@@ -356,28 +378,56 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   const activeError = profileError || errorMsg;
 
   return (
-    <div className="min-h-screen bg-white text-slate-900 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Clean 3-Zone Institutional Header */}
-      <header className="w-full bg-white border-b border-slate-200">
+      <header className="w-full bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <a href="#top" className="whitespace-nowrap shrink-0">
+          <button
+            type="button"
+            onClick={() => switchLandingTab('workspace')}
+            className="whitespace-nowrap shrink-0 cursor-pointer text-left"
+          >
             <SunmedxLogo variant="light" size="md" />
-          </a>
+          </button>
 
-          <nav className="hidden sm:flex items-center gap-6 text-sm font-medium text-slate-700">
-            <a
-              href="#top"
-              className="hover:text-[#211D70] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
-            >
-              Workspace
-            </a>
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-700">
             <button
               type="button"
-              onClick={() => {
-                setEnquiryStatus(null);
-                setEnquiryOpen(true);
-              }}
-              className="hover:text-[#211D70] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              onClick={() => switchLandingTab('workspace')}
+              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 border-b-2 ${
+                landingTab === 'workspace'
+                  ? 'border-[#211D70] text-[#211D70] font-semibold'
+                  : 'border-transparent hover:text-[#211D70]'
+              }`}
+            >
+              Workspace
+            </button>
+            <button
+              type="button"
+              onClick={() => switchLandingTab('features')}
+              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 border-b-2 ${
+                landingTab === 'features'
+                  ? 'border-[#211D70] text-[#211D70] font-semibold'
+                  : 'border-transparent hover:text-[#211D70]'
+              }`}
+            >
+              Features
+            </button>
+            <button
+              type="button"
+              onClick={() => switchLandingTab('pricing')}
+              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 border-b-2 ${
+                landingTab === 'pricing'
+                  ? 'border-[#211D70] text-[#211D70] font-semibold'
+                  : 'border-transparent hover:text-[#211D70]'
+              }`}
+            >
+              Pricing
+            </button>
+            <button
+              type="button"
+              onClick={() => openEnquiryWithTier('pro')}
+              className="whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 border-b-2 border-transparent hover:text-[#211D70]"
             >
               Domain Enquiry
             </button>
@@ -387,7 +437,13 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
             <PWAInstallButton />
             <button
               type="button"
-              onClick={handleGoogleSignIn}
+              onClick={() => {
+                if (landingTab !== 'workspace') {
+                  switchLandingTab('workspace');
+                } else {
+                  void handleGoogleSignIn();
+                }
+              }}
               disabled={signingIn}
               className="px-5 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white disabled:opacity-60 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -397,229 +453,276 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
         </div>
       </header>
 
-      {/* Focused Single-Viewport Hero + Standalone Sign-In Card */}
-      <main id="top" className="flex-1 relative flex items-center overflow-hidden bg-slate-50">
-        <img
-          src="/src/assets/images/hero_workspace_banner_1796948753429.jpg"
-          alt="Sunmedx institutional workspace"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-25"
-        />
-        <div className="absolute inset-0 bg-gradient-to-r from-white/95 via-white/85 to-white/70" />
+      {/* Mobile Tab Strip (kept out of top bar to keep header strictly 1-row & compact) */}
+      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium text-slate-700">
+        <button
+          type="button"
+          onClick={() => switchLandingTab('workspace')}
+          className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+            landingTab === 'workspace' ? 'border-[#211D70] text-[#211D70] font-semibold' : 'border-transparent'
+          }`}
+        >
+          Workspace
+        </button>
+        <button
+          type="button"
+          onClick={() => switchLandingTab('features')}
+          className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+            landingTab === 'features' ? 'border-[#211D70] text-[#211D70] font-semibold' : 'border-transparent'
+          }`}
+        >
+          Features
+        </button>
+        <button
+          type="button"
+          onClick={() => switchLandingTab('pricing')}
+          className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+            landingTab === 'pricing' ? 'border-[#211D70] text-[#211D70] font-semibold' : 'border-transparent'
+          }`}
+        >
+          Pricing
+        </button>
+        <button
+          type="button"
+          onClick={() => openEnquiryWithTier('pro')}
+          className="whitespace-nowrap shrink-0 py-1 text-slate-700 cursor-pointer"
+        >
+          Domain Enquiry
+        </button>
+      </div>
 
-        <div className="relative z-10 max-w-6xl mx-auto w-full px-6 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          {/* Concise Left Identity Block */}
-          <div className="lg:col-span-7 space-y-5">
-            <div className="space-y-2">
-              <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-[#211D70] leading-tight [text-wrap:balance]">
-                Sunmedx Email
-              </h1>
-              <p className="text-lg sm:text-xl font-medium text-[#2F3A95]">
-                Custom-Domain Mail, Calendar &amp; Drive Portal
-              </p>
-            </div>
+      {/* Tab 1: Workspace Hero & Sign-In */}
+      {landingTab === 'workspace' && (
+        <main id="top" className="flex-1 relative flex items-center overflow-hidden bg-slate-50">
+          <img
+            src="/src/assets/images/hero_workspace_banner_1796948753429.jpg"
+            alt="Sunmedx institutional workspace"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover opacity-20"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-white/95 via-white/88 to-white/75" />
 
-            <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-lg">
-              Manage custom <span className="font-mono font-semibold text-[#211D70]">@sunmedx.sbs</span>{' '}
-              and <span className="font-mono font-semibold text-[#211D70]">@mail.sunmedx.sbs</span>{' '}
-              mailboxes, public booking links, and cloud files in one workspace.
-            </p>
-
-            <div className="w-fit overflow-hidden border border-[#211D70]/15">
-              <div className="bg-[#D13D47] px-5 py-1 text-xs font-bold text-white tracking-wide">
-                Active Domain
+          <div className="relative z-10 max-w-6xl mx-auto w-full px-6 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+            {/* Left Proposition Block */}
+            <div className="lg:col-span-7 space-y-6">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
+                  <span>Custom-Domain Workspace</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Per-Mailbox Isolation</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Calendar &amp; Drive</span>
+                </div>
+                <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-[#211D70] leading-tight [text-wrap:balance]">
+                  Private Custom-Domain Email Built for Clinics and Teams
+                </h1>
+                <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
+                  Run isolated <span className="font-mono font-semibold text-[#211D70]">@mail.sunmedx.sbs</span>{' '}
+                  or custom-domain addresses with Brevo, Resend, and Cloudflare routing, public appointment links, and shared Cloud Drive storage.
+                </p>
               </div>
-              <div className="bg-[#F9C82D] px-5 py-1.5 text-sm font-bold text-[#211D70] font-mono">
-                mail.sunmedx.sbs · sunmedx.sbs
-              </div>
-            </div>
-          </div>
 
-          {/* Dedicated Standalone Sign-In Window */}
-          <div className="lg:col-span-5">
-            <div className="bg-[#211D70] text-white p-7 shadow-xl space-y-5 border border-[#2F3A95]">
-              <div className="flex items-center justify-between gap-4">
-                <h2 className="font-display text-xl font-bold text-[#F9CB2F]">
-                  Workspace Sign In
-                </h2>
-                <div className="flex items-center gap-1 p-0.5 bg-[#171454] rounded text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthTab('google');
-                      setErrorMsg(null);
-                    }}
-                    className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
-                      authTab === 'google'
-                        ? 'bg-[#F8C72E] text-[#1E1B4B]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Google
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthTab('email');
-                      setErrorMsg(null);
-                    }}
-                    className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
-                      authTab === 'email'
-                        ? 'bg-[#F8C72E] text-[#1E1B4B]'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Email
-                  </button>
+              <div className="w-fit overflow-hidden border border-[#211D70]/15 bg-white">
+                <div className="bg-[#D13D47] px-5 py-1 text-xs font-bold text-white tracking-wide">
+                  Active Domains
+                </div>
+                <div className="bg-[#F9C82D] px-5 py-1.5 text-sm font-bold text-[#211D70] font-mono">
+                  mail.sunmedx.sbs · sunmedx.sbs
                 </div>
               </div>
 
-              {infoMsg && (
-                <div className="p-3 bg-emerald-950/70 border border-emerald-400/50 text-xs text-emerald-100 leading-relaxed">
-                  {infoMsg}
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-6 pt-1 text-sm font-semibold text-[#211D70]">
+                <button
+                  type="button"
+                  onClick={() => switchLandingTab('features')}
+                  className="inline-flex items-center gap-1.5 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Explore Platform Features</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchLandingTab('pricing')}
+                  className="inline-flex items-center gap-1.5 text-slate-700 hover:text-[#211D70] hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Compare Plans &amp; Pricing</span>
+                </button>
+              </div>
+            </div>
 
-              {activeError && (
-                <div className="p-3.5 bg-red-950/70 border border-red-400/50 text-xs text-red-100 leading-relaxed space-y-2.5">
-                  <div>{activeError}</div>
-                  {authTab === 'google' && showRedirectFallback && (
+            {/* Right Standalone Sign-In Window */}
+            <div className="lg:col-span-5">
+              <div className="bg-[#211D70] text-white p-7 shadow-xl space-y-5 border border-[#2F3A95]">
+                <div className="flex items-center justify-between gap-4">
+                  <h2 className="font-display text-xl font-bold text-[#F9CB2F]">
+                    Workspace Sign In
+                  </h2>
+                  <div className="flex items-center gap-1 p-0.5 bg-[#171454] rounded text-xs">
                     <button
                       type="button"
-                      onClick={handleGoogleRedirectSignIn}
-                      className="px-3 py-1.5 text-xs font-semibold bg-[#F8C72E] text-[#1E1B4B] hover:bg-amber-300 transition-colors cursor-pointer"
+                      onClick={() => {
+                        setAuthTab('google');
+                        setErrorMsg(null);
+                      }}
+                      className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
+                        authTab === 'google'
+                          ? 'bg-[#F8C72E] text-[#1E1B4B]'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
                     >
-                      Use Redirect Sign-In Instead
+                      Google
                     </button>
-                  )}
-                  {pendingUserEmail && onRetryProfile && onSignOutPending && (
-                    <div className="space-y-2 pt-1.5 border-t border-white/15">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] text-slate-300">Signed in as {pendingUserEmail}</span>
-                        {needsEmailVerification && onResendVerification && (
-                          <button
-                            type="button"
-                            disabled={resendingVerify}
-                            onClick={handleResendVerificationClick}
-                            className="px-2.5 py-1 text-[11px] font-semibold bg-white text-[#211D70] cursor-pointer"
-                          >
-                            {resendingVerify ? 'Sending...' : 'Resend Link'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setShowPendingPasswordBox((v) => !v)}
-                          className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
-                        >
-                          {showPendingPasswordBox ? 'Hide Password' : 'Reset Password'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={onRetryProfile}
-                          className="px-2.5 py-1 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer"
-                        >
-                          Retry
-                        </button>
-                        <button
-                          type="button"
-                          onClick={onSignOutPending}
-                          className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
-                        >
-                          Sign Out
-                        </button>
-                      </div>
-
-                      {showPendingPasswordBox && (
-                        <div className="p-2.5 bg-[#171454] border border-white/15 space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] text-slate-200 font-medium">
-                              Update password for {pendingUserEmail}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={handlePendingResetEmail}
-                              className="text-[11px] text-[#F8C72E] hover:underline cursor-pointer"
-                            >
-                              Send Reset Email
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={pendingNewPassword}
-                              onChange={(e) => setPendingNewPassword(e.target.value)}
-                              placeholder="New password (min 6 chars)"
-                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-                                const lower = 'abcdefghijkmnopqrstuvwxyz';
-                                const digits = '23456789';
-                                const symbols = '!@#$%^&*-_';
-                                const all = upper + lower + digits + symbols;
-                                const buf = new Uint32Array(16);
-                                window.crypto.getRandomValues(buf);
-                                const chars = [
-                                  upper[buf[0] % upper.length],
-                                  lower[buf[1] % lower.length],
-                                  digits[buf[2] % digits.length],
-                                  symbols[buf[3] % symbols.length],
-                                ];
-                                for (let i = 4; i < 16; i++) chars.push(all[buf[i] % all.length]);
-                                setPendingNewPassword(chars.join(''));
-                              }}
-                              className="px-2 py-1.5 text-[11px] font-medium bg-white/10 text-[#F8C72E] border border-white/20 cursor-pointer whitespace-nowrap"
-                            >
-                              Generate
-                            </button>
-                            <button
-                              type="button"
-                              disabled={updatingPendingPw}
-                              onClick={handleUpdatePendingPassword}
-                              className="px-2.5 py-1.5 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer whitespace-nowrap"
-                            >
-                              {updatingPendingPw ? 'Saving...' : 'Save'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('email');
+                        setErrorMsg(null);
+                      }}
+                      className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
+                        authTab === 'email'
+                          ? 'bg-[#F8C72E] text-[#1E1B4B]'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Email
+                    </button>
+                  </div>
                 </div>
-              )}
 
-              {authTab === 'google' ? (
-                <div className="space-y-4">
-                  <p className="text-xs text-slate-200 leading-relaxed">
-                    Sign in with your Google account to open Mail, Calendar, Drive, and Admin Control.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={signingIn}
-                    className="w-full py-3 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-                  >
-                    <span>{signingIn ? 'Connecting to Workspace...' : 'Continue with Google'}</span>
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleEmailAuth} className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-                    <span>{emailMode === 'signin' ? 'Sign in with Email' : 'Create Email Account'}</span>
-                    <div className="flex items-center gap-3">
+                {infoMsg && (
+                  <div className="p-3 bg-emerald-950/70 border border-emerald-400/50 text-xs text-emerald-100 leading-relaxed">
+                    {infoMsg}
+                  </div>
+                )}
+
+                {activeError && (
+                  <div className="p-3.5 bg-red-950/70 border border-red-400/50 text-xs text-red-100 leading-relaxed space-y-2.5">
+                    <div>{activeError}</div>
+                    {authTab === 'google' && showRedirectFallback && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setAuthEmail(PRIMARY_ADMIN_EMAIL);
-                          if (emailMode === 'signup') setAuthName(PRIMARY_OWNER_NAME);
-                          setErrorMsg(null);
-                        }}
-                        className="text-slate-300 hover:text-[#F8C72E] underline cursor-pointer"
+                        onClick={handleGoogleRedirectSignIn}
+                        className="px-3 py-1.5 text-xs font-semibold bg-[#F8C72E] text-[#1E1B4B] hover:bg-amber-300 transition-colors cursor-pointer"
                       >
-                        Use Owner
+                        Use Redirect Sign-In Instead
                       </button>
+                    )}
+                    {pendingUserEmail && onRetryProfile && onSignOutPending && (
+                      <div className="space-y-2 pt-1.5 border-t border-white/15">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] text-slate-300">Signed in as {pendingUserEmail}</span>
+                          {needsEmailVerification && onResendVerification && (
+                            <button
+                              type="button"
+                              disabled={resendingVerify}
+                              onClick={handleResendVerificationClick}
+                              className="px-2.5 py-1 text-[11px] font-semibold bg-white text-[#211D70] cursor-pointer"
+                            >
+                              {resendingVerify ? 'Sending...' : 'Resend Link'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowPendingPasswordBox((v) => !v)}
+                            className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
+                          >
+                            {showPendingPasswordBox ? 'Hide Password' : 'Reset Password'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onRetryProfile}
+                            className="px-2.5 py-1 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onSignOutPending}
+                            className="px-2.5 py-1 text-[11px] font-medium border border-white/30 text-white cursor-pointer"
+                          >
+                            Sign Out
+                          </button>
+                        </div>
+
+                        {showPendingPasswordBox && (
+                          <div className="p-2.5 bg-[#171454] border border-white/15 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-200 font-medium">
+                                Update password for {pendingUserEmail}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handlePendingResetEmail}
+                                className="text-[11px] text-[#F8C72E] hover:underline cursor-pointer"
+                              >
+                                Send Reset Email
+                              </button>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={pendingNewPassword}
+                                onChange={(e) => setPendingNewPassword(e.target.value)}
+                                placeholder="New password (min 6 chars)"
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+                                  const lower = 'abcdefghijkmnopqrstuvwxyz';
+                                  const digits = '23456789';
+                                  const symbols = '!@#$%^&*-_';
+                                  const all = upper + lower + digits + symbols;
+                                  const buf = new Uint32Array(16);
+                                  window.crypto.getRandomValues(buf);
+                                  const chars = [
+                                    upper[buf[0] % upper.length],
+                                    lower[buf[1] % lower.length],
+                                    digits[buf[2] % digits.length],
+                                    symbols[buf[3] % symbols.length],
+                                  ];
+                                  for (let i = 4; i < 16; i++) chars.push(all[buf[i] % all.length]);
+                                  setPendingNewPassword(chars.join(''));
+                                }}
+                                className="px-2 py-1.5 text-[11px] font-medium bg-white/10 text-[#F8C72E] border border-white/20 cursor-pointer whitespace-nowrap"
+                              >
+                                Generate
+                              </button>
+                              <button
+                                type="button"
+                                disabled={updatingPendingPw}
+                                onClick={handleUpdatePendingPassword}
+                                className="px-2.5 py-1.5 text-[11px] font-semibold bg-[#F8C72E] text-[#1E1B4B] cursor-pointer whitespace-nowrap"
+                              >
+                                {updatingPendingPw ? 'Saving...' : 'Save'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {authTab === 'google' ? (
+                  <div className="space-y-4">
+                    <p className="text-xs text-slate-200 leading-relaxed">
+                      Sign in with your Google account to open Mail, Calendar, Drive, and custom domain routing.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      disabled={signingIn}
+                      className="w-full py-3 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>{signingIn ? 'Connecting to Workspace...' : 'Continue with Google'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleEmailAuth} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                      <span>{emailMode === 'signin' ? 'Sign in with Email' : 'Create Email Account'}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -631,134 +734,442 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                         {emailMode === 'signin' ? 'Create Account' : 'Sign In Instead'}
                       </button>
                     </div>
-                  </div>
-
-                  {emailMode === 'signup' && (
-                    <input
-                      type="text"
-                      value={authName}
-                      onChange={(e) => setAuthName(e.target.value)}
-                      placeholder="Full Name (e.g. SunMedx mail)"
-                      className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
-                    />
-                  )}
-
-                  <input
-                    type="email"
-                    required
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="info@mail.sunmedx.sbs"
-                    className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
-                  />
-
-                  <div className="space-y-1.5">
-                    <div className="relative flex items-center">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        value={authPassword}
-                        onChange={(e) => setAuthPassword(e.target.value)}
-                        placeholder="Password (min 6 chars)"
-                        className="w-full pl-3 pr-16 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
-                      />
-                      <div className="absolute right-2 flex items-center gap-1">
-                        {authPassword && (
-                          <button
-                            type="button"
-                            onClick={handleCopyPassword}
-                            title="Copy password"
-                            className="p-1 text-slate-500 hover:text-[#211D70] cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          title={showPassword ? 'Hide password' : 'Show password'}
-                          className="p-1 text-slate-500 hover:text-[#211D70] cursor-pointer"
-                        >
-                          {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                    </div>
 
                     {emailMode === 'signup' && (
-                      <div className="flex items-center justify-between text-[11px]">
+                      <input
+                        type="text"
+                        value={authName}
+                        onChange={(e) => setAuthName(e.target.value)}
+                        placeholder="Full Name (e.g. Dr. Priya Nair)"
+                        className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                      />
+                    )}
+
+                    <input
+                      type="email"
+                      required
+                      value={authEmail}
+                      onChange={(e) => setAuthEmail(e.target.value)}
+                      placeholder="you@mail.sunmedx.sbs"
+                      className="w-full px-3 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                    />
+
+                    <div className="space-y-1.5">
+                      <div className="relative flex items-center">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={authPassword}
+                          onChange={(e) => setAuthPassword(e.target.value)}
+                          placeholder="Password (min 6 chars)"
+                          className="w-full pl-3 pr-16 py-2 text-xs bg-white text-[#211D70] placeholder:text-slate-500 border border-slate-200 focus:outline-none focus:border-[#F8C72E]"
+                        />
+                        <div className="absolute right-2 flex items-center gap-1">
+                          {authPassword && (
+                            <button
+                              type="button"
+                              onClick={handleCopyPassword}
+                              title="Copy password"
+                              className="p-1 text-slate-500 hover:text-[#211D70] cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            title={showPassword ? 'Hide password' : 'Show password'}
+                            className="p-1 text-slate-500 hover:text-[#211D70] cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {emailMode === 'signup' && (
+                        <div className="flex items-center justify-between text-[11px]">
+                          <button
+                            type="button"
+                            onClick={generateStrongPassword}
+                            className="inline-flex items-center gap-1 text-[#F8C72E] hover:underline cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Generate Strong Password</span>
+                          </button>
+                          {copiedPassword && (
+                            <span className="text-emerald-300">Password copied</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={signingIn}
+                      className="w-full py-2.5 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-xs tracking-wide transition-colors cursor-pointer"
+                    >
+                      {signingIn
+                        ? 'Please wait...'
+                        : emailMode === 'signin'
+                        ? 'Sign In with Email'
+                        : 'Create Account'}
+                    </button>
+
+                    {emailMode === 'signin' && (
+                      <div className="text-right">
                         <button
                           type="button"
-                          onClick={generateStrongPassword}
-                          className="inline-flex items-center gap-1 text-[#F8C72E] hover:underline cursor-pointer"
+                          onClick={handlePasswordReset}
+                          className="text-[11px] text-slate-300 hover:text-[#F8C72E] cursor-pointer"
                         >
-                          <KeyRound className="w-3 h-3" />
-                          <span>Generate Strong Password</span>
+                          Forgot password?
                         </button>
-                        {copiedPassword && (
-                          <span className="text-emerald-300">Password copied</span>
-                        )}
                       </div>
                     )}
-                  </div>
+                  </form>
+                )}
 
+                <div className="pt-3 border-t border-white/15 flex items-center justify-between text-xs text-slate-300">
+                  <span>Need domain setup or onboarding?</span>
                   <button
-                    type="submit"
-                    disabled={signingIn}
-                    className="w-full py-2.5 px-4 bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 text-[#1E1B4B] font-bold text-xs tracking-wide transition-colors cursor-pointer"
+                    type="button"
+                    onClick={() => openEnquiryWithTier('pro')}
+                    className="text-[#F8C72E] font-semibold hover:underline cursor-pointer whitespace-nowrap"
                   >
-                    {signingIn
-                      ? 'Please wait...'
-                      : emailMode === 'signin'
-                      ? 'Sign In with Email'
-                      : 'Create Account'}
+                    Open Enquiry
                   </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </main>
+      )}
 
-                  {emailMode === 'signin' && (
-                    <div className="text-right">
-                      <button
-                        type="button"
-                        onClick={handlePasswordReset}
-                        className="text-[11px] text-slate-300 hover:text-[#F8C72E] cursor-pointer"
-                      >
-                        Forgot password?
-                      </button>
-                    </div>
-                  )}
-                </form>
-              )}
+      {/* Tab 2: Features Architecture & Capabilities */}
+      {landingTab === 'features' && (
+        <main className="flex-1 bg-slate-50 py-12 lg:py-16">
+          <div className="max-w-6xl mx-auto px-6 space-y-12">
+            {/* Proposition Intro */}
+            <div className="max-w-3xl space-y-3">
+              <div className="text-xs font-semibold text-[#211D70]">Platform Capabilities</div>
+              <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
+                Isolated Mailboxes, Multi-Relay Dispatch, Scheduling, and Drive in One Hub
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                Every mailbox address is partitioned at the edge Worker and verified against Firestore ownership so individual team members, clinics, and departments operate in strictly private inboxes.
+              </p>
+            </div>
 
-              <div className="pt-3 border-t border-white/15 flex items-center justify-between text-xs text-slate-300">
-                <span>Need domain setup or onboarding?</span>
+            {/* Asymmetric Bento Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-5">
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-500 font-mono">01. Inbound Isolation</div>
+                  <h2 className="font-display text-xl font-bold text-[#211D70]">
+                    Private Per-Address Durable Object Partitions
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Incoming mail parsed by the Cloudflare Worker checks the live route registry and routes directly into an address-scoped partition (<code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">mbox:&lt;address&gt;</code>). Verified users only fetch emails belonging to their claimed addresses, preventing cross-inbox exposure.
+                  </p>
+                </div>
+                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
+                  <span>0 cross-tenant leaks</span>
+                  <span aria-hidden="true">·</span>
+                  <span>15s background inbox sync</span>
+                  <span aria-hidden="true">·</span>
+                  <span>1-click edge route re-sync</span>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-5">
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-500 font-mono">02. Outbound Delivery</div>
+                  <h2 className="font-display text-xl font-bold text-[#211D70]">
+                    Brevo, Resend &amp; Cloudflare Relay Choice
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Switch seamlessly between Brevo API, Resend API, and Cloudflare Email Sending per domain, with built-in MX, SPF, DKIM, and DMARC copy helpers plus live delivery event logs.
+                  </p>
+                </div>
+                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono">
+                  <span>SPF / DKIM / DMARC ready</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Auto failover</span>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-5">
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-500 font-mono">03. Appointment Links</div>
+                  <h2 className="font-display text-xl font-bold text-[#211D70]">
+                    Calendar &amp; Public Booking Pages
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Publish a scheduling link at <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/book/your-slug</code> with working hours, slot durations, and atomic double-booking prevention without exposing guest contact details publicly.
+                  </p>
+                </div>
+                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
+                  <span>15–120 min slots</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Timezone-aware</span>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-5">
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-500 font-mono">04. Cloud Drive Vault</div>
+                  <h2 className="font-display text-xl font-bold text-[#211D70]">
+                    Document Vault, Mail Attachments &amp; Share Toggles
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Store intake forms, patient templates, and operational records in organized folders. Attach up to 5 Drive files directly inside the Mail composer or toggle read-only public links at <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/share/slug</code> anytime.
+                  </p>
+                </div>
+                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
+                  <span>500 MB – 50 GB tiers</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Instant public/private revoke</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Role Separation Proof Row */}
+            <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 grid grid-cols-1 md:grid-cols-2 gap-8">
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-500">Standard Subscriber Workspace</div>
+                <h3 className="font-display text-lg font-bold text-slate-900">
+                  Team &amp; Role Mailboxes (info@, leads@, clinic@)
+                </h3>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Receives only mail addressed to the account&apos;s own registered routes, manages personal Calendar, Drive, Plans &amp; Billing, and personal Domain &amp; Relay settings—with zero access to tenant rosters or enquiries.
+                </p>
+              </div>
+              <div className="space-y-2 md:border-l md:border-slate-200 md:pl-8">
+                <div className="text-xs font-semibold text-[#211D70]">Isolated Super Admin Console</div>
+                <h3 className="font-display text-lg font-bold text-slate-900">
+                  Dedicated Platform Operations (admin@ / sunmedx@)
+                </h3>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Reviews incoming Domain Enquiries, dispatches Razorpay payment links, provisions custom domains or pre-signup address claims, and monitors unclaimed catch-all traffic separately from daily mailboxes.
+                </p>
+              </div>
+            </div>
+
+            {/* Conversion Action Bar */}
+            <div className="bg-[#211D70] text-white rounded-xl p-6 sm:p-8 flex flex-wrap items-center justify-between gap-6">
+              <div className="space-y-1 max-w-xl">
+                <h2 className="font-display text-xl font-bold text-white">
+                  Ready to set up your custom-domain mailbox?
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-200">
+                  Start with a free Starter workspace immediately or submit a Domain Enquiry for custom DNS and multi-seat plans.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    setEnquiryStatus(null);
-                    setEnquiryOpen(true);
-                  }}
-                  className="text-[#F8C72E] font-semibold hover:underline cursor-pointer whitespace-nowrap"
+                  onClick={goToEmailSignup}
+                  className="px-5 py-2.5 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  Open Enquiry
+                  Create Free Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEnquiryWithTier('pro')}
+                  className="px-5 py-2.5 text-xs font-semibold text-white border border-white/30 hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Submit Domain Enquiry
                 </button>
               </div>
             </div>
           </div>
-        </div>
-      </main>
+        </main>
+      )}
+
+      {/* Tab 3: Pricing Tiers & Comparison Matrix */}
+      {landingTab === 'pricing' && (
+        <main className="flex-1 bg-slate-50 py-12 lg:py-16">
+          <div className="max-w-6xl mx-auto px-6 space-y-12">
+            <div className="max-w-2xl space-y-3">
+              <div className="text-xs font-semibold text-[#211D70]">Subscription Plans</div>
+              <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
+                Simple Monthly Pricing for Personal Mailboxes and Clinics
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                Start free on <span className="font-mono font-medium text-slate-800">@mail.sunmedx.sbs</span> or request a Pro or Team plan for custom domains, multiple isolated mailboxes, and expanded Cloud Drive capacity.
+              </p>
+            </div>
+
+            {/* 3 Plan Cards from PLAN_CATALOG */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {Object.values(PLAN_CATALOG).map((plan) => {
+                const isFeatured = plan.id === 'pro';
+                return (
+                  <div
+                    key={plan.id}
+                    className={`bg-white rounded-xl p-6 flex flex-col justify-between gap-6 border ${
+                      isFeatured ? 'border-[#211D70] ring-1 ring-[#211D70]' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-lg font-bold text-slate-900">{plan.name}</h2>
+                          {isFeatured && (
+                            <span className="text-xs font-semibold text-[#211D70]">Recommended</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500">{plan.audience}</p>
+                      </div>
+
+                      <div className="flex items-baseline gap-1.5 pb-4 border-b border-slate-100">
+                        <span className="font-display text-3xl font-bold text-slate-900 tabular-nums">
+                          {plan.priceDisplay}
+                        </span>
+                        <span className="text-xs text-slate-500">{plan.billingCadence}</span>
+                      </div>
+
+                      <ul className="space-y-2.5 text-xs text-slate-700">
+                        {plan.highlights.map((item) => (
+                          <li key={item} className="flex items-start gap-2">
+                            <Check className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {plan.id === 'starter' ? (
+                      <button
+                        type="button"
+                        onClick={goToEmailSignup}
+                        className="w-full py-2.5 px-4 text-xs font-bold text-[#211D70] bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        Start Free Workspace
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openEnquiryWithTier(plan.id)}
+                        className={`w-full py-2.5 px-4 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                          isFeatured
+                            ? 'text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white'
+                            : 'text-white bg-[#211D70] hover:bg-[#2F3A95]'
+                        }`}
+                      >
+                        Request {plan.name} Plan
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Structured Comparison Matrix */}
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200">
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Plan Quotas &amp; Technical Limits
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <th className="py-3 px-6 font-semibold">Capability</th>
+                      <th className="py-3 px-4 font-semibold text-right">Starter</th>
+                      <th className="py-3 px-4 font-semibold text-right text-[#211D70]">Pro</th>
+                      <th className="py-3 px-6 font-semibold text-right">Team / Clinic</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="py-3 px-6 text-slate-700">Isolated Mailbox Addresses</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                        {PLAN_CATALOG.starter.maxMailboxes}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#211D70]">
+                        {PLAN_CATALOG.pro.maxMailboxes}
+                      </td>
+                      <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-900">
+                        {PLAN_CATALOG.team.maxMailboxes}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-6 text-slate-700">Custom Domains (MX / DKIM / SPF)</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-500">
+                        {PLAN_CATALOG.starter.maxCustomDomains}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#211D70]">
+                        {PLAN_CATALOG.pro.maxCustomDomains}
+                      </td>
+                      <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-900">
+                        {PLAN_CATALOG.team.maxCustomDomains}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-6 text-slate-700">Cloud Drive Storage Vault</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                        {PLAN_CATALOG.starter.driveLabel}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#211D70]">
+                        {PLAN_CATALOG.pro.driveLabel}
+                      </td>
+                      <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-900">
+                        {PLAN_CATALOG.team.driveLabel}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-6 text-slate-700">Monthly Price (INR)</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">₹0</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#211D70]">
+                        ₹499
+                      </td>
+                      <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-900">₹1,499</td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-6 text-slate-700">Outbound Relay &amp; Provisioning</td>
+                      <td className="py-3 px-4 text-right text-slate-600">Self-serve shared domain</td>
+                      <td className="py-3 px-4 text-right font-medium text-[#211D70]">
+                        Manual DNS review + Razorpay
+                      </td>
+                      <td className="py-3 px-6 text-right text-slate-700">Multi-seat onboarding SLA</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </main>
+      )}
 
       {/* Quiet Institutional Footer */}
       <footer className="bg-[#211D70] text-white py-5 px-6 border-t border-[#2F3A95]">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs">
           <SunmedxLogo variant="dark" size="sm" />
-          <div className="flex items-center gap-3 text-slate-300">
+          <div className="flex flex-wrap items-center gap-3 text-slate-300">
             <span>mail.sunmedx.sbs</span>
             <span aria-hidden="true">·</span>
             <button
               type="button"
-              onClick={() => {
-                setEnquiryStatus(null);
-                setEnquiryOpen(true);
-              }}
+              onClick={() => switchLandingTab('features')}
+              className="hover:text-white cursor-pointer"
+            >
+              Features
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => switchLandingTab('pricing')}
+              className="hover:text-white cursor-pointer"
+            >
+              Pricing
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => openEnquiryWithTier('pro')}
               className="text-[#F8C72E] hover:underline cursor-pointer"
             >
               Domain Enquiry
@@ -770,8 +1181,8 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       {/* Separate Domain Enquiry Modal Window */}
       {enquiryOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="bg-[#211D70] text-white px-6 py-4 flex items-center justify-between gap-4">
+          <div className="bg-white border border-slate-200 w-full max-w-md shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="bg-[#211D70] text-white px-6 py-4 flex items-center justify-between gap-4 shrink-0">
               <div className="flex items-center gap-2">
                 <Mail className="w-4 h-4 text-[#F8C72E]" />
                 <h3 className="font-display text-base font-bold text-white">
@@ -788,7 +1199,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleEnquirySubmit} className="p-6 space-y-3.5">
+            <form onSubmit={handleEnquirySubmit} className="p-6 space-y-3.5 overflow-y-auto">
               {enquiryStatus && (
                 <div
                   className={`p-3 text-xs flex items-start gap-2 border ${
@@ -870,7 +1281,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
               <div className="px-3 py-2 bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2">
                 <span>Requested Mailbox:</span>
                 <span className="font-mono font-semibold text-[#211D70]">
-                  {(requestedPrefix || 'info')}@{(domain || 'mail.sunmedx.sbs')}
+                  {(requestedPrefix || 'clinic')}@{(domain || 'mail.sunmedx.sbs')}
                 </span>
               </div>
 

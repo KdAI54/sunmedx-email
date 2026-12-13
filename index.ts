@@ -250,7 +250,7 @@ async function verifyFirebaseAuth(
   }
 }
 
-const BOOTSTRAP_ADMINS = ['info@mail.sunmedx.sbs', 'gml87518@gmail.com'];
+const BOOTSTRAP_ADMINS = ['admin@mail.sunmedx.sbs', 'sunmedx@mail.sunmedx.sbs', 'gml87518@gmail.com'];
 
 const PLAN_LIMITS: Record<'starter' | 'pro' | 'team', { maxMailboxes: number; maxCustomDomains: number; maxDriveBytes: number; pricePaise: number; label: string }> = {
   starter: { maxMailboxes: 1, maxCustomDomains: 0, maxDriveBytes: 500 * 1024 * 1024, pricePaise: 0, label: 'Starter' },
@@ -668,7 +668,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const requestedProvider = sanitizeStr(body.provider || 'auto', 16);
-    const fromName = sanitizeStr(body.fromName || 'SunMedx mail', 100);
+    const fromName = sanitizeStr(body.fromName || 'Sunmedx Mail', 100);
     const fromEmail = sanitizeStr(body.fromEmail, 254);
     const to = sanitizeStr(body.to, 254);
     const subject = sanitizeStr(body.subject, 240);
@@ -805,7 +805,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
     }
 
     if (chosen === 'cloudflare' && env.EMAIL) {
-      const configuredCfFrom = env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs';
+      const configuredCfFrom = env.CLOUDFLARE_FROM_EMAIL?.trim() || 'admin@mail.sunmedx.sbs';
       const effectiveFromEmail = fromEmail || configuredCfFrom;
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const cfAttachments = rawAttachments
@@ -1025,7 +1025,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
     const email = sanitizeStr(body.email, 254).toLowerCase();
     const phone = sanitizeStr(body.phone, 32);
     const domain = sanitizeStr(body.domain || 'mail.sunmedx.sbs', 120).toLowerCase();
-    const requestedPrefix = sanitizeStr(body.requestedPrefix || 'info', 64).toLowerCase();
+    const requestedPrefix = sanitizeStr(body.requestedPrefix || 'clinic', 64).toLowerCase();
     const requestedTierRaw = sanitizeStr(body.requestedTier || 'pro', 16).toLowerCase();
     const requestedTier = ['starter', 'pro', 'team'].includes(requestedTierRaw)
       ? (requestedTierRaw as 'starter' | 'pro' | 'team')
@@ -1063,7 +1063,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         id: crypto.randomUUID(),
         fromEmail: email,
         fromName: `${fullName} (Domain Enquiry)`,
-        toEmail: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs',
+        toEmail: 'admin@mail.sunmedx.sbs',
         subject: `Domain Enquiry: ${requestedPrefix}@${domain} (${PLAN_LIMITS[requestedTier].label})`,
         bodyText: summaryText,
         isSpam: false,
@@ -1078,7 +1078,7 @@ async function handleEnquiry(request: Request, env: Env): Promise<Response> {
         await env.EMAIL.send({
           to: adminAlertTarget,
           from: {
-            email: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'info@mail.sunmedx.sbs',
+            email: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'admin@mail.sunmedx.sbs',
             name: 'Sunmedx Enquiries',
           },
           subject: `New Domain Enquiry: ${requestedPrefix}@${domain}`,
@@ -1904,7 +1904,7 @@ export default {
   async email(message: InboundEmailMessage, env: Env): Promise<void> {
     let fromEmail = sanitizeStr(message.from, 254);
     let fromName = fromEmail.split('@')[0] || 'External Sender';
-    const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'info@mail.sunmedx.sbs';
+    const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'admin@mail.sunmedx.sbs';
     let subject = sanitizeStr(message.headers?.get('subject') || '(No Subject)', 240);
     let bodyText = '';
 

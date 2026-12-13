@@ -20,6 +20,7 @@ import {
 import { auth } from '../lib/firebase';
 import { PLAN_CATALOG } from '../lib/plans';
 import {
+  BOOTSTRAP_ADMIN_EMAILS,
   claimSharedMailboxRoute,
   createAdminEnquiryPaymentLink,
   deleteDomainConfig,
@@ -110,6 +111,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 }) => {
   const primaryDomain = domains[0];
   const [activeTab, setActiveTab] = useState<AdminTab>('providers');
+  const effectiveTab: AdminTab =
+    !isAdmin && (activeTab === 'enquiries' || activeTab === 'plans' || activeTab === 'access')
+      ? 'providers'
+      : activeTab;
 
   // Domain settings form
   const [domainName, setDomainName] = useState(
@@ -611,15 +616,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-[#F8C72E]" />
             <h1 className="font-display text-lg font-bold text-white">
-              Admin Control Center
+              {isAdmin ? 'Isolated Super Admin Control' : 'Domain & Relay Configuration'}
             </h1>
           </div>
           <p className="text-xs text-slate-200">
-            Manage Resend &amp; Brevo relays, custom-domain DNS, Cloudflare Email Routing webhooks, delivery logs, and admin access.
+            {isAdmin
+              ? 'Manage Domain Enquiries, tenant mailbox routes, Super Admin roster, outbound relays, and DNS diagnostics.'
+              : 'Configure your outbound relay (Resend, Brevo, or Cloudflare), custom domain DNS records, and personal delivery logs.'}
           </p>
         </div>
         <div className="text-xs text-[#F8C72E] font-mono font-medium">
-          {isAdmin ? `Admin Verified · ${profile.email}` : `Workspace Owner · ${profile.email}`}
+          {isAdmin ? `Super Admin · ${profile.email}` : `Workspace Member · ${profile.email}`}
         </div>
       </div>
 
@@ -682,7 +689,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               : []),
             ['cloudflare', 'Cloudflare & GitHub'],
             ['logs', 'Delivery Logs'],
-            ['access', 'Admin Roster'],
+            ...(isAdmin ? ([['access', 'Admin Roster']] as const) : []),
           ] as ReadonlyArray<readonly [AdminTab, string]>
         ).map(([key, label]) => (
           <button
@@ -690,7 +697,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             type="button"
             onClick={() => setActiveTab(key)}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === key
+              effectiveTab === key
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -700,7 +707,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         ))}
       </div>
 
-      {activeTab === 'providers' && (
+      {effectiveTab === 'providers' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <form
             onSubmit={handleSavePrimaryConfig}
@@ -920,7 +927,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'domains' && (
+      {effectiveTab === 'domains' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <h2 className="font-display text-sm font-semibold text-slate-900">Workspace Domains</h2>
@@ -1037,7 +1044,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'enquiries' && isAdmin && (
+      {effectiveTab === 'enquiries' && isAdmin && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white border border-slate-200 rounded-xl p-3.5">
@@ -1326,7 +1333,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'plans' && isAdmin && (
+      {effectiveTab === 'plans' && isAdmin && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form
@@ -1515,7 +1522,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'cloudflare' && (
+      {effectiveTab === 'cloudflare' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h2 className="font-display text-sm font-semibold text-slate-900">
@@ -1552,7 +1559,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 Open <strong>Cloudflare Dashboard -&gt; {domainName} -&gt; Email -&gt; Email Routing</strong> and enable Email Routing (with Cloudflare MX + SPF records active).
               </li>
               <li>
-                Go to <strong>Routing rules -&gt; Edit Catch-all</strong> (or create a custom rule for <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">info@{domainName}</code>).
+                Go to <strong>Routing rules -&gt; Edit Catch-all</strong> (or create a custom rule for <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">{profile.senderLocalPart}@{domainName}</code>).
               </li>
               <li>
                 Set <strong>Action</strong> to <strong>Send to a Worker</strong> and select <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">sunmedx-email</code>.
@@ -1565,7 +1572,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'logs' && (
+      {effectiveTab === 'logs' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -1636,22 +1643,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'access' && (
+      {effectiveTab === 'access' && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h2 className="font-display text-sm font-semibold text-slate-900">
-              Authorized Workspace Administrators
+              Isolated Super Admins &amp; Roster
             </h2>
+            <p className="text-xs text-slate-500">
+              Bootstrap Super Admins are strictly isolated from standard subscriber mailboxes like <code className="font-mono">info@mail.sunmedx.sbs</code>. Revoke any legacy delegated admin entry below if needed.
+            </p>
             <div className="divide-y divide-slate-100 text-xs">
-              <div className="py-2.5 flex items-center justify-between">
-                <div>
-                  <div className="font-medium text-slate-900">
-                    {PRIMARY_OWNER_NAME} &lt;{PRIMARY_ADMIN_EMAIL}&gt;
+              {BOOTSTRAP_ADMIN_EMAILS.map((admEmail) => (
+                <div key={admEmail} className="py-2.5 flex items-center justify-between">
+                  <div>
+                    <div className="font-medium text-slate-900">
+                      {admEmail === PRIMARY_ADMIN_EMAIL ? `${PRIMARY_OWNER_NAME} <${admEmail}>` : admEmail}
+                    </div>
+                    <div className="text-slate-500">Bootstrap Super Admin · Isolated Role</div>
                   </div>
-                  <div className="text-slate-500">Primary App Owner · Root Super Admin</div>
+                  <span className="font-mono text-[#211D70] font-medium">super_admin</span>
                 </div>
-                <span className="font-mono text-[#211D70] font-medium">super_admin</span>
-              </div>
+              ))}
               {admins.map((adm) => (
                 <div key={adm.id} className="py-2.5 flex items-center justify-between gap-3">
                   <div>
@@ -1662,7 +1674,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-mono text-slate-700">{adm.role}</span>
-                    {isAdmin && adm.uid !== profile.uid && (
+                    {adm.uid !== profile.uid && (
                       <button
                         type="button"
                         onClick={() => revokeAdminAccess(adm.uid)}
