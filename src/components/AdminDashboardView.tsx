@@ -112,7 +112,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const primaryDomain = domains[0];
   const [activeTab, setActiveTab] = useState<AdminTab>('providers');
   const effectiveTab: AdminTab =
-    !isAdmin && (activeTab === 'enquiries' || activeTab === 'plans' || activeTab === 'access')
+    !isAdmin && (activeTab === 'enquiries' || activeTab === 'plans' || activeTab === 'access' || activeTab === 'cloudflare')
       ? 'providers'
       : activeTab;
 
@@ -693,9 +693,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       : 'Domain Enquiries',
                   ],
                   ['plans', 'Subscribers & Routes'],
+                  ['cloudflare', 'Cloudflare & GitHub'],
                 ] as const)
               : []),
-            ['cloudflare', 'Cloudflare & GitHub'],
             ['logs', 'Delivery Logs'],
             ...(isAdmin ? ([['access', 'Admin Roster']] as const) : []),
           ] as ReadonlyArray<readonly [AdminTab, string]>
@@ -844,55 +844,72 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               Live Diagnostics & Webhook Tests
             </h2>
 
-            <div className="space-y-2 text-xs border-b border-slate-200 pb-4">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">BREVO_API_KEY</span>
-                <span className={serverStatus.brevoConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
-                  {serverStatus.brevoConfigured ? 'Configured' : 'Not Set (Sandbox)'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">Cloudflare EMAIL Binding</span>
-                <span className={serverStatus.cloudflareEmailConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
-                  {serverStatus.cloudflareEmailConfigured ? 'Active on Worker' : 'Local Dev Only'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">RESEND_API_KEY</span>
-                <span className={serverStatus.resendConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
-                  {serverStatus.resendConfigured ? 'Configured' : 'Not Set (Sandbox)'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">BREVO_WEBHOOK_SECRET</span>
-                <span className={serverStatus.brevoWebhookConfigured ? 'text-green-700 font-medium' : 'text-slate-500'}>
-                  {serverStatus.brevoWebhookConfigured ? 'Protected' : 'Optional / Open'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">INBOUND_WEBHOOK_SECRET</span>
-                <span className={serverStatus.inboundWebhookConfigured ? 'text-green-700 font-medium' : 'text-slate-500'}>
-                  {serverStatus.inboundWebhookConfigured ? 'Protected' : 'Open (Dev Mode)'}
-                </span>
-              </div>
-            </div>
+            {isAdmin ? (
+              <>
+                <div className="space-y-2 text-xs border-b border-slate-200 pb-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">BREVO_API_KEY</span>
+                    <span className={serverStatus.brevoConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                      {serverStatus.brevoConfigured ? 'Configured' : 'Not Set (Sandbox)'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Cloudflare EMAIL Binding</span>
+                    <span className={serverStatus.cloudflareEmailConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                      {serverStatus.cloudflareEmailConfigured ? 'Active on Worker' : 'Local Dev Only'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">RESEND_API_KEY</span>
+                    <span className={serverStatus.resendConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                      {serverStatus.resendConfigured ? 'Configured' : 'Not Set (Sandbox)'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">BREVO_WEBHOOK_SECRET</span>
+                    <span className={serverStatus.brevoWebhookConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                      {serverStatus.brevoWebhookConfigured ? 'Protected' : 'Not Set (Disabled)'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">INBOUND_WEBHOOK_SECRET</span>
+                    <span className={serverStatus.inboundWebhookConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                      {serverStatus.inboundWebhookConfigured ? 'Protected' : 'Not Set (Disabled)'}
+                    </span>
+                  </div>
+                </div>
 
-            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2 text-[11px]">
-              <div className="min-w-0">
-                <div className="font-medium text-slate-700">Brevo Outbound Webhook URL</div>
-                <div className="font-mono text-slate-500 truncate">
-                  {appBaseUrl}/api/webhooks/brevo
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2 text-[11px]">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-700">Brevo Outbound Webhook URL</div>
+                    <div className="font-mono text-slate-500 truncate">
+                      {appBaseUrl}/api/webhooks/brevo
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText('brevoHook', `${appBaseUrl}/api/webhooks/brevo`)}
+                    className="p-1.5 text-slate-500 hover:text-[#211D70] shrink-0 cursor-pointer"
+                    title="Copy Brevo Webhook URL"
+                  >
+                    {copiedId === 'brevoHook' ? <Check className="w-3.5 h-3.5 text-green-700" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-2 text-xs border-b border-slate-200 pb-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600">Outbound Mail Relay</span>
+                  <span className={serverStatus.brevoConfigured || serverStatus.resendConfigured || serverStatus.cloudflareEmailConfigured ? 'text-green-700 font-medium' : 'text-amber-700'}>
+                    {serverStatus.brevoConfigured || serverStatus.resendConfigured || serverStatus.cloudflareEmailConfigured ? 'Live Relay Active' : 'Sandbox Mode'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600">Inbound Mailbox Routing</span>
+                  <span className="text-green-700 font-medium">Isolated to Your Routes</span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => copyText('brevoHook', `${appBaseUrl}/api/webhooks/brevo`)}
-                className="p-1.5 text-slate-500 hover:text-[#211D70] shrink-0 cursor-pointer"
-                title="Copy Brevo Webhook URL"
-              >
-                {copiedId === 'brevoHook' ? <Check className="w-3.5 h-3.5 text-green-700" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
-            </div>
+            )}
 
             <div className="space-y-2">
               <label className="block text-xs font-medium text-slate-600">
@@ -1530,7 +1547,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {effectiveTab === 'cloudflare' && (
+      {effectiveTab === 'cloudflare' && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h2 className="font-display text-sm font-semibold text-slate-900">
@@ -1590,15 +1607,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </h2>
               <span className="text-xs text-slate-500 tabular-nums">({deliveryLogs.length})</span>
             </div>
-            <button
-              type="button"
-              disabled={syncingBrevo}
-              onClick={handleSyncBrevoEvents}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingBrevo ? 'animate-spin' : ''}`} />
-              <span>{syncingBrevo ? 'Syncing Brevo...' : 'Sync Brevo Events'}</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={syncingBrevo}
+                onClick={handleSyncBrevoEvents}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E1B4B] bg-[#F8C72E] hover:bg-amber-300 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingBrevo ? 'animate-spin' : ''}`} />
+                <span>{syncingBrevo ? 'Syncing Brevo...' : 'Sync Brevo Events'}</span>
+              </button>
+            )}
           </div>
           {deliveryLogs.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">

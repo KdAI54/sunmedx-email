@@ -21,6 +21,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { SunmedxLogo } from './SunmedxLogo';
 
 interface SignInScreenProps {
+  authUnavailable?: boolean;
   profileError?: string | null;
   pendingUserEmail?: string | null;
   needsEmailVerification?: boolean;
@@ -41,7 +42,7 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
 
   if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
     return {
-      message: `Domain "${window.location.hostname}" is not yet authorized in Firebase Auth.`,
+      message: 'Sign-in is not currently permitted from this domain. Please contact your workspace administrator.',
       canUseRedirect: false,
     };
   }
@@ -60,7 +61,7 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
   if (code === 'auth/operation-not-allowed') {
     return {
       message:
-        'Enable Email/Password sign-in in Firebase Console -> Authentication -> Sign-in method.',
+        'Email sign-in is currently unavailable. Please use Google Sign-In or contact your administrator.',
       canUseRedirect: false,
     };
   }
@@ -99,6 +100,7 @@ function formatAuthError(err: unknown): { message: string; canUseRedirect: boole
 }
 
 export const SignInScreen: React.FC<SignInScreenProps> = ({
+  authUnavailable = false,
   profileError,
   pendingUserEmail,
   needsEmailVerification,
@@ -208,8 +210,8 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
-    if (!auth) {
-      setErrorMsg('Firebase authentication is not initialized yet.');
+    if (authUnavailable || !auth) {
+      setErrorMsg('Workspace sign-in is temporarily unavailable. Please try again shortly.');
       return;
     }
     setSigningIn(true);
@@ -228,7 +230,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   };
 
   const handleGoogleRedirectSignIn = async () => {
-    if (!auth) return;
+    if (authUnavailable || !auth) return;
     setSigningIn(true);
     setErrorMsg(null);
     setInfoMsg(null);
@@ -245,8 +247,8 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!auth) {
-      setErrorMsg('Firebase authentication is not initialized yet.');
+    if (authUnavailable || !auth) {
+      setErrorMsg('Workspace sign-in is temporarily unavailable. Please try again shortly.');
       return;
     }
     setSigningIn(true);

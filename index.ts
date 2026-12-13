@@ -666,11 +666,19 @@ function getRegistryStub(env: Env): InboundInboxDO | null {
 
 async function handleMailSend(request: Request, env: Env): Promise<Response> {
   try {
+    const authCheck = await verifyFirebaseAuth(request, env);
+    if (!authCheck.ok) {
+      return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+    }
+    if (!authCheck.emailVerified) {
+      return Response.json({ ok: false, error: 'Verified email address required before sending mail.' }, { status: 403 });
+    }
+
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const requestedProvider = sanitizeStr(body.provider || 'auto', 16);
     const fromName = sanitizeStr(body.fromName || 'Sunmedx Mail', 100);
-    const fromEmail = sanitizeStr(body.fromEmail, 254);
-    const to = sanitizeStr(body.to, 254);
+    const fromEmail = normalizeEmailAddress(sanitizeStr(body.fromEmail, 254));
+    const to = normalizeEmailAddress(sanitizeStr(body.to, 254));
     const subject = sanitizeStr(body.subject, 240);
     const text = sanitizeStr(body.text, 50000);
 
@@ -683,8 +691,25 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
         { status: 400 }
       );
     }
+    if (fromEmail.endsWith('@sunmedx.sbs')) {
+      return Response.json(
+        { ok: false, error: 'Root domain sunmedx.sbs is reserved and cannot be used as a sender address.' },
+        { status: 403 }
+      );
+    }
     if (!subject) {
       return Response.json({ ok: false, error: 'Subject is required.' }, { status: 400 });
+    }
+
+    const isAdmin = await checkCallerIsAdmin(env, authCheck);
+    if (!isAdmin) {
+      const owned = await fetchUserMailboxRoutes(env, authCheck);
+      if (!owned.some((r) => r.email === fromEmail)) {
+        return Response.json(
+          { ok: false, error: 'You can only send from a mailbox address assigned to your account.' },
+          { status: 403 }
+        );
+      }
     }
 
     const resendKey = env.RESEND_API_KEY?.trim() || '';
@@ -890,7 +915,10 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
   const expected = env.INBOUND_WEBHOOK_SECRET?.trim() || '';
   const provided = request.headers.get('x-webhook-secret')?.trim() || '';
 
-  if (expected && expected !== provided) {
+  if (!expected) {
+    return Response.json({ ok: false, error: 'Inbound webhook receiver is not enabled.' }, { status: 503 });
+  }
+  if (!provided || !timingSafeEqualStr(expected, provided)) {
     return Response.json({ ok: false, error: 'Invalid webhook secret.' }, { status: 401 });
   }
 
@@ -939,18 +967,17 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
 
 async function handleBrevoWebhook(request: Request, env: Env): Promise<Response> {
   const expected = env.BREVO_WEBHOOK_SECRET?.trim() || '';
-  if (expected) {
-    const url = new URL(request.url);
-    const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim() || '';
-    const provided =
-      request.headers.get('x-brevo-secret')?.trim() ||
-      request.headers.get('x-webhook-secret')?.trim() ||
-      bearer ||
-      url.searchParams.get('secret')?.trim() ||
-      '';
-    if (provided !== expected) {
-      return Response.json({ ok: false, error: 'Invalid Brevo webhook secret.' }, { status: 401 });
-    }
+  if (!expected) {
+    return Response.json({ ok: false, error: 'Brevo webhook receiver is not enabled.' }, { status: 503 });
+  }
+  const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim() || '';
+  const provided =
+    request.headers.get('x-brevo-secret')?.trim() ||
+    request.headers.get('x-webhook-secret')?.trim() ||
+    bearer ||
+    '';
+  if (!provided || !timingSafeEqualStr(expected, provided)) {
+    return Response.json({ ok: false, error: 'Invalid Brevo webhook secret.' }, { status: 401 });
   }
 
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -970,11 +997,19 @@ async function handleBrevoWebhook(request: Request, env: Env): Promise<Response>
   });
 }
 
-async function handleBrevoEvents(env: Env): Promise<Response> {
+async function handleBrevoEvents(request: Request, env: Env): Promise<Response> {
+  const authCheck = await verifyFirebaseAuth(request, env);
+  if (!authCheck.ok) {
+    return Response.json({ ok: false, error: authCheck.error, events: [] }, { status: 401 });
+  }
+  const isAdmin = await checkCallerIsAdmin(env, authCheck);
+  if (!isAdmin) {
+    return Response.json({ ok: false, error: 'Admin privileges required.', events: [] }, { status: 403 });
+  }
   const brevoKey = env.BREVO_API_KEY?.trim() || '';
   if (!brevoKey) {
     return Response.json(
-      { ok: false, error: 'BREVO_API_KEY is not configured in Cloudflare Secrets.', events: [] },
+      { ok: false, error: 'Brevo relay is not configured.', events: [] },
       { status: 400 }
     );
   }
@@ -1274,18 +1309,27 @@ export default {
     }
 
     if (url.pathname === '/api/mail/status' && request.method === 'GET') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
       return Response.json({
         resendConfigured: Boolean(env.RESEND_API_KEY?.trim()),
         brevoConfigured: Boolean(env.BREVO_API_KEY?.trim()),
         cloudflareEmailConfigured: Boolean(env.EMAIL),
-        inboundWebhookConfigured: Boolean(env.INBOUND_DO || env.INBOUND_WEBHOOK_SECRET?.trim()),
-        brevoWebhookConfigured: Boolean(env.BREVO_WEBHOOK_SECRET?.trim()),
+        inboundWebhookConfigured: isAdmin ? Boolean(env.INBOUND_DO || env.INBOUND_WEBHOOK_SECRET?.trim()) : false,
+        brevoWebhookConfigured: isAdmin ? Boolean(env.BREVO_WEBHOOK_SECRET?.trim()) : false,
         razorpayConfigured: Boolean(env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim()),
-        appUrl: env.APP_URL || '',
+        appUrl: isAdmin ? env.APP_URL || '' : '',
       });
     }
 
     if (url.pathname === '/api/billing/status' && request.method === 'GET') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
       const razorpayConfigured = Boolean(
         env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim()
       );
@@ -1302,6 +1346,9 @@ export default {
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
       }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
+      }
       const registry = getRegistryStub(env);
       const billing = registry ? await registry.getBilling(authCheck.uid) : null;
       return Response.json({ ok: true, billing });
@@ -1311,6 +1358,9 @@ export default {
       const authCheck = await verifyFirebaseAuth(request, env);
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
       }
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
@@ -1323,8 +1373,7 @@ export default {
         return Response.json({
           ok: true,
           mode: 'sandbox',
-          detail:
-            'Razorpay API keys are not configured yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Cloudflare Secrets to enable live checkout.',
+          detail: 'Live payment checkout is not enabled yet. Submit a Domain Enquiry or contact support for plan activation.',
         });
       }
 
@@ -1521,6 +1570,9 @@ export default {
       const authCheck = await verifyFirebaseAuth(request, env);
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
       }
       const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1737,6 +1789,9 @@ export default {
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
       }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
+      }
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const action = sanitizeStr(body.action || 'register', 16);
       const email = normalizeEmailAddress(sanitizeStr(body.email, 254));
@@ -1774,6 +1829,14 @@ export default {
     }
 
     if (url.pathname === '/api/mail/cloudflare-test' && request.method === 'GET') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      if (!isAdmin) {
+        return Response.json({ ok: false, error: 'Admin privileges required.' }, { status: 403 });
+      }
       if (!env.EMAIL) {
         return new Response('Cloudflare EMAIL binding is not configured.', { status: 500 });
       }
@@ -1786,7 +1849,7 @@ export default {
       try {
         const response = await env.EMAIL.send({
           to,
-          from: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'welcome@mail.sunmedx.sbs',
+          from: env.CLOUDFLARE_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs',
           subject: 'Welcome to our service!',
           html: '<h1>Welcome!</h1><p>Thanks for signing up.</p>',
           text: 'Welcome! Thanks for signing up.',
@@ -1810,7 +1873,7 @@ export default {
     }
 
     if (url.pathname === '/api/mail/brevo-events' && request.method === 'GET') {
-      return handleBrevoEvents(env);
+      return handleBrevoEvents(request, env);
     }
 
     if (url.pathname === '/api/webhooks/brevo' && request.method === 'POST') {
@@ -1826,6 +1889,9 @@ export default {
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
       }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
+      }
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const fromEmail = sanitizeStr(body.fromEmail || 'referrals@partnerclinic.org', 254);
       const fromName = sanitizeStr(body.fromName || 'Partner Referral Desk', 100);
@@ -1837,12 +1903,23 @@ export default {
         return Response.json({ ok: false, error: 'Valid fromEmail and toEmail are required.' }, { status: 400 });
       }
 
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      if (!isAdmin) {
+        const owned = await fetchUserMailboxRoutes(env, authCheck);
+        if (!owned.some((r) => r.email === toEmail)) {
+          return Response.json(
+            { ok: false, error: 'You can only test inbound delivery to your own assigned mailbox.' },
+            { status: 403 }
+          );
+        }
+      }
+
       const registry = getRegistryStub(env);
       const routeMatch = registry ? await registry.lookupRoute(toEmail) : null;
       const targetStub = routeMatch ? getMailboxStub(env, toEmail) : getInboundStub(env);
       if (!targetStub) {
         return Response.json(
-          { ok: false, error: 'INBOUND_DO Durable Object binding is not active on this Worker.' },
+          { ok: false, error: 'Inbound storage is unavailable.' },
           { status: 500 }
         );
       }
@@ -1864,6 +1941,9 @@ export default {
       const authCheck = await verifyFirebaseAuth(request, env);
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error, events: [] }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.', events: [] }, { status: 403 });
       }
       const { stubs } = await resolveInboundPartitionsForCaller(env, authCheck);
       if (!stubs.length) {
@@ -1890,6 +1970,9 @@ export default {
       const authCheck = await verifyFirebaseAuth(request, env);
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
       }
       const { stubs } = await resolveInboundPartitionsForCaller(env, authCheck);
       if (!stubs.length) {

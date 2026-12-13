@@ -302,7 +302,8 @@ export async function syncBrevoEventsToFirestore(
   uid: string,
   existingLogIds: Set<string>
 ): Promise<{ ok: boolean; added: number; totalFetched: number; error?: string }> {
-  const res = await fetch('/api/mail/brevo-events');
+  const headers = await getBearerHeaders(false);
+  const res = await fetch('/api/mail/brevo-events', { headers });
   const data = (await res.json()) as {
     ok: boolean;
     error?: string;
@@ -834,9 +835,10 @@ export async function dispatchMailViaApi(params: {
   detail?: string;
   error?: string;
 }> {
+  const headers = await getBearerHeaders(true);
   const res = await fetch('/api/mail/send', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(params),
   });
   return (await res.json()) as {
@@ -1435,7 +1437,16 @@ export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
 }
 
 export async function fetchBillingServerStatus(): Promise<BillingServerStatus> {
-  const res = await fetch('/api/billing/status');
+  const headers = await getBearerHeaders(false);
+  const res = await fetch('/api/billing/status', { headers });
+  if (!res.ok) {
+    return {
+      razorpayConfigured: false,
+      proPlanConfigured: false,
+      teamPlanConfigured: false,
+      mode: 'sandbox',
+    };
+  }
   return (await res.json()) as BillingServerStatus;
 }
 

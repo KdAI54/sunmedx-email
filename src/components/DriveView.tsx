@@ -123,14 +123,16 @@ export const DriveView: React.FC<DriveViewProps> = ({
   };
 
   const handleDownload = (file: DriveFile) => {
-    if (file.contentText.startsWith('data:')) {
-      const a = document.createElement('a');
-      a.href = file.contentText;
-      a.download = file.name;
-      a.click();
-      return;
+    let blob: Blob;
+    const dataMatch = file.contentText.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=]+)$/);
+    if (dataMatch) {
+      const bin = atob(dataMatch[2]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type: dataMatch[1] || 'application/octet-stream' });
+    } else {
+      blob = new Blob([file.contentText], { type: 'text/plain;charset=utf-8' });
     }
-    const blob = new Blob([file.contentText], { type: file.mimeType || 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -354,7 +356,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
 
               <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50">
                 <div className="text-[11px] font-semibold text-slate-500 mb-2">Content Preview</div>
-                {selectedFile.contentText.startsWith('data:image/') ? (
+                {/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(selectedFile.contentText) ? (
                   <img
                     src={selectedFile.contentText}
                     alt={selectedFile.name}

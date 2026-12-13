@@ -173,14 +173,6 @@ function SunmedxWorkspace() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  useEffect(() => {
-    fetch('/api/mail/status')
-      .then((r) => r.json())
-      .then((d: MailServerStatus) => setServerStatus(d))
-      .catch(() => {
-        // Keep defaults
-      });
-  }, []);
 
   useEffect(() => {
     if (firebaseReady) {
@@ -271,6 +263,28 @@ function SunmedxWorkspace() {
     if (isBootstrapAdminEmail(user.email)) return true;
     return admins.some((a) => a.uid === user.uid);
   }, [user, admins]);
+
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !auth?.currentUser) return;
+    let active = true;
+    auth.currentUser
+      .getIdToken()
+      .then((token) =>
+        fetch('/api/mail/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: MailServerStatus | null) => {
+        if (active && d) setServerStatus(d);
+      })
+      .catch(() => {
+        // Keep defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, [firebaseReady, authReady, uid]);
 
   useEffect(() => {
     if (!firebaseReady || !authReady || !uid || !profileReady || !db) {
@@ -786,51 +800,17 @@ function SunmedxWorkspace() {
     );
   }
 
-  if (!firebaseReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-xl w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
-          <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-[#211D70]">Cloudflare Deployment Configuration</p>
-            <h1 className="font-display text-xl font-bold text-slate-900">
-              Connect Firebase Web Config to Open Sunmedx Email
-            </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Because <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">firebase-applet-config.json</code> is excluded from Git, add your Firebase Web App config in Cloudflare Variables and Secrets.
-            </p>
-          </div>
-
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs text-slate-700">
-            <div className="font-semibold text-slate-900">
-              In Cloudflare Workers -&gt; sunmedx-email -&gt; Settings -&gt; Variables and Secrets:
-            </div>
-            <ul className="font-mono text-[11px] space-y-1 text-slate-700">
-              <li>VITE_FIREBASE_API_KEY</li>
-              <li>VITE_FIREBASE_AUTH_DOMAIN</li>
-              <li>VITE_FIREBASE_PROJECT_ID</li>
-              <li>VITE_FIREBASE_APP_ID</li>
-              <li>VITE_FIREBASE_FIRESTORE_DATABASE_ID</li>
-            </ul>
-            <p className="text-slate-500 pt-1 leading-relaxed">
-              Also add <code className="font-mono text-slate-700">{window.location.hostname}</code> to Firebase Console -&gt; Authentication -&gt; Settings -&gt; Authorized domains.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white rounded-lg transition-colors cursor-pointer"
-            >
-              Retry Connection
-            </button>
+  if (route.type === 'book') {
+    if (!firebaseReady) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+            <h1 className="font-display text-lg font-semibold text-slate-900">Booking Temporarily Unavailable</h1>
+            <p className="text-sm text-slate-500">Please try again shortly.</p>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  if (route.type === 'book') {
+      );
+    }
     return (
       <PublicBookingView
         slug={route.slug}
@@ -840,6 +820,16 @@ function SunmedxWorkspace() {
   }
 
   if (route.type === 'share') {
+    if (!firebaseReady) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+            <h1 className="font-display text-lg font-semibold text-slate-900">Share Link Unavailable</h1>
+            <p className="text-sm text-slate-500">Please try again shortly.</p>
+          </div>
+        </div>
+      );
+    }
     return (
       <PublicShareView
         shareSlug={route.shareSlug}
@@ -848,7 +838,7 @@ function SunmedxWorkspace() {
     );
   }
 
-  if (!authReady) {
+  if (firebaseReady && !authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
         Loading Sunmedx Email...
@@ -856,9 +846,10 @@ function SunmedxWorkspace() {
     );
   }
 
-  if (!user || !profile) {
+  if (!firebaseReady || !user || !profile) {
     return (
       <SignInScreen
+        authUnavailable={!firebaseReady}
         profileError={profileError}
         pendingUserEmail={user?.email || null}
         needsEmailVerification={false}

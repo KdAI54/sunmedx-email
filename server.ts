@@ -386,21 +386,32 @@ async function createServer() {
     });
   });
 
-  // 1. Provider & webhook configuration status (never exposes secrets)
-  app.get('/api/mail/status', (_req: Request, res: Response) => {
+  // 1. Provider & webhook configuration status (requires authenticated user; webhook topology only for admins)
+  app.get('/api/mail/status', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
     res.json({
       resendConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
       brevoConfigured: Boolean(process.env.BREVO_API_KEY?.trim()),
       cloudflareEmailConfigured: false,
-      inboundWebhookConfigured: Boolean(process.env.INBOUND_WEBHOOK_SECRET?.trim()),
-      brevoWebhookConfigured: Boolean(process.env.BREVO_WEBHOOK_SECRET?.trim()),
+      inboundWebhookConfigured: isAdmin ? Boolean(process.env.INBOUND_WEBHOOK_SECRET?.trim()) : false,
+      brevoWebhookConfigured: isAdmin ? Boolean(process.env.BREVO_WEBHOOK_SECRET?.trim()) : false,
       razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID?.trim() && process.env.RAZORPAY_KEY_SECRET?.trim()),
-      appUrl: process.env.APP_URL || '',
+      appUrl: isAdmin ? process.env.APP_URL || '' : '',
     });
   });
 
   // 1b. Billing status & Razorpay Subscription / Payment Link endpoints
-  app.get('/api/billing/status', (_req: Request, res: Response) => {
+  app.get('/api/billing/status', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
     const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID?.trim() && process.env.RAZORPAY_KEY_SECRET?.trim());
     res.json({
       razorpayConfigured,
@@ -416,6 +427,10 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error });
       return;
     }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
+      return;
+    }
     res.json({ ok: true, billing: billingLedgerMap.get(authCheck.uid) || null });
   });
 
@@ -423,6 +438,10 @@ async function createServer() {
     const authCheck = await verifyDevFirebaseAuth(req);
     if (!authCheck.ok) {
       res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
       return;
     }
     const body = (req.body || {}) as Record<string, unknown>;
@@ -436,7 +455,7 @@ async function createServer() {
       res.json({
         ok: true,
         mode: 'sandbox',
-        detail: 'Razorpay API keys are not configured yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to enable live checkout.',
+        detail: 'Live payment checkout is not enabled yet. Submit a Domain Enquiry or contact support for plan activation.',
       });
       return;
     }
@@ -579,6 +598,10 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error });
       return;
     }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
+      return;
+    }
     const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
     const body = (req.body || {}) as Record<string, unknown>;
     const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
@@ -710,6 +733,10 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error });
       return;
     }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
+      return;
+    }
     const body = (req.body || {}) as Record<string, unknown>;
     const action = sanitizeStr(body.action || 'register', 16);
     const email = normalizeEmailAddress(sanitizeStr(body.email, 254));
@@ -737,11 +764,21 @@ async function createServer() {
   // 2. Outbound mail dispatch (Resend or Brevo, with local sandbox fallback)
   app.post('/api/mail/send', async (req: Request, res: Response) => {
     try {
+      const authCheck = await verifyDevFirebaseAuth(req);
+      if (!authCheck.ok) {
+        res.status(401).json({ ok: false, error: authCheck.error });
+        return;
+      }
+      if (!authCheck.emailVerified) {
+        res.status(403).json({ ok: false, error: 'Verified email address required before sending mail.' });
+        return;
+      }
+
       const body = (req.body || {}) as Record<string, unknown>;
       const requestedProvider = sanitizeStr(body.provider || 'auto', 16);
       const fromName = sanitizeStr(body.fromName || 'Sunmedx Mail', 100);
-      const fromEmail = sanitizeStr(body.fromEmail, 254);
-      const to = sanitizeStr(body.to, 254);
+      const fromEmail = normalizeEmailAddress(sanitizeStr(body.fromEmail, 254));
+      const to = normalizeEmailAddress(sanitizeStr(body.to, 254));
       const subject = sanitizeStr(body.subject, 240);
       const text = sanitizeStr(body.text, 50000);
 
@@ -753,9 +790,22 @@ async function createServer() {
         res.status(400).json({ ok: false, error: 'Valid sender and recipient email addresses are required.' });
         return;
       }
+      if (fromEmail.endsWith('@sunmedx.sbs')) {
+        res.status(403).json({ ok: false, error: 'Root domain sunmedx.sbs is reserved and cannot be used as a sender address.' });
+        return;
+      }
       if (!subject) {
         res.status(400).json({ ok: false, error: 'Subject is required.' });
         return;
+      }
+
+      const isAdmin = await checkDevCallerIsAdmin(authCheck);
+      if (!isAdmin) {
+        const owned = await fetchDevUserMailboxRoutes(authCheck);
+        if (!owned.some((r) => r.email === fromEmail)) {
+          res.status(403).json({ ok: false, error: 'You can only send from a mailbox address assigned to your account.' });
+          return;
+        }
       }
 
       const resendKey = process.env.RESEND_API_KEY?.trim() || '';
@@ -1003,12 +1053,22 @@ async function createServer() {
   });
 
   // 2c. Brevo Outbound Transactional Events & Webhook receiver
-  app.get('/api/mail/brevo-events', async (_req: Request, res: Response) => {
+  app.get('/api/mail/brevo-events', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error, events: [] });
+      return;
+    }
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Admin privileges required.', events: [] });
+      return;
+    }
     const brevoKey = process.env.BREVO_API_KEY?.trim() || '';
     if (!brevoKey) {
       res.status(400).json({
         ok: false,
-        error: 'BREVO_API_KEY is not configured in environment variables.',
+        error: 'Brevo relay is not configured.',
         events: [],
       });
       return;
@@ -1054,16 +1114,17 @@ async function createServer() {
 
   app.post('/api/webhooks/brevo', (req: Request, res: Response) => {
     const expectedSecret = process.env.BREVO_WEBHOOK_SECRET?.trim() || '';
-    if (expectedSecret) {
-      const authHeader = sanitizeStr(req.header('authorization') || '', 256).replace(/^Bearer\s+/i, '').trim();
-      const provided =
-        sanitizeStr(req.header('x-brevo-secret') || req.header('x-webhook-secret') || '', 256) ||
-        authHeader ||
-        sanitizeStr(typeof req.query.secret === 'string' ? req.query.secret : '', 256);
-      if (!provided || !timingSafeMatch(expectedSecret, provided)) {
-        res.status(401).json({ ok: false, error: 'Invalid Brevo webhook secret.' });
-        return;
-      }
+    if (!expectedSecret) {
+      res.status(503).json({ ok: false, error: 'Brevo webhook receiver is not enabled.' });
+      return;
+    }
+    const authHeader = sanitizeStr(req.header('authorization') || '', 256).replace(/^Bearer\s+/i, '').trim();
+    const provided =
+      sanitizeStr(req.header('x-brevo-secret') || req.header('x-webhook-secret') || '', 256) ||
+      authHeader;
+    if (!provided || !timingSafeMatch(expectedSecret, provided)) {
+      res.status(401).json({ ok: false, error: 'Invalid Brevo webhook secret.' });
+      return;
     }
 
     const body = (req.body || {}) as Record<string, unknown>;
@@ -1088,11 +1149,13 @@ async function createServer() {
     const expectedSecret = process.env.INBOUND_WEBHOOK_SECRET?.trim() || '';
     const providedSecret = sanitizeStr(req.header('x-webhook-secret') || '', 256);
 
-    if (expectedSecret) {
-      if (!providedSecret || !timingSafeMatch(expectedSecret, providedSecret)) {
-        res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
-        return;
-      }
+    if (!expectedSecret) {
+      res.status(503).json({ ok: false, error: 'Inbound webhook receiver is not enabled.' });
+      return;
+    }
+    if (!providedSecret || !timingSafeMatch(expectedSecret, providedSecret)) {
+      res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
+      return;
     }
 
     const body = (req.body || {}) as Record<string, unknown>;
@@ -1132,6 +1195,10 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error });
       return;
     }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
+      return;
+    }
     const body = (req.body || {}) as Record<string, unknown>;
     const fromEmail = sanitizeStr(body.fromEmail || 'referrals@partnerclinic.org', 254);
     const fromName = sanitizeStr(body.fromName || 'Partner Referral Desk', 100);
@@ -1142,6 +1209,15 @@ async function createServer() {
     if (!EMAIL_RE.test(fromEmail) || !EMAIL_RE.test(toEmail)) {
       res.status(400).json({ ok: false, error: 'Valid fromEmail and toEmail are required.' });
       return;
+    }
+
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
+    if (!isAdmin) {
+      const owned = await fetchDevUserMailboxRoutes(authCheck);
+      if (!owned.some((r) => r.email === toEmail)) {
+        res.status(403).json({ ok: false, error: 'You can only test inbound delivery to your own assigned mailbox.' });
+        return;
+      }
     }
 
     const event: InboundWebhookEvent = {
@@ -1169,6 +1245,10 @@ async function createServer() {
       res.status(401).json({ ok: false, error: authCheck.error, events: [] });
       return;
     }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.', events: [] });
+      return;
+    }
     const isVisible = await getCallerVisiblePredicate(authCheck);
     res.json({ events: inboundQueue.filter(isVisible) });
   });
@@ -1177,6 +1257,10 @@ async function createServer() {
     const authCheck = await verifyDevFirebaseAuth(req);
     if (!authCheck.ok) {
       res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
       return;
     }
     const isVisible = await getCallerVisiblePredicate(authCheck);

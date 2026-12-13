@@ -32,16 +32,22 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
     };
   }, [shareSlug]);
 
+  const isSafeRasterImage = /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(
+    share?.contentText || ''
+  );
+
   const handleDownload = () => {
     if (!share) return;
-    if (share.contentText.startsWith('data:')) {
-      const a = document.createElement('a');
-      a.href = share.contentText;
-      a.download = share.name;
-      a.click();
-      return;
+    let blob: Blob;
+    const dataMatch = share.contentText.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=]+)$/);
+    if (dataMatch) {
+      const bin = atob(dataMatch[2]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type: dataMatch[1] || 'application/octet-stream' });
+    } else {
+      blob = new Blob([share.contentText], { type: 'text/plain;charset=utf-8' });
     }
-    const blob = new Blob([share.contentText], { type: share.mimeType || 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -101,7 +107,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
             </div>
 
             <div className="border border-slate-200 rounded-lg p-4 bg-slate-50">
-              {share.contentText.startsWith('data:image/') ? (
+              {isSafeRasterImage ? (
                 <img
                   src={share.contentText}
                   alt={share.name}
