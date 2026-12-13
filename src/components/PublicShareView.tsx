@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Download, FileText } from 'lucide-react';
 import { fetchPublicShare } from '../lib/workspaceService';
-import { formatBytes } from '../lib/validators';
+import { formatBytes, isValidOptionalHexColor, isValidOptionalHttpsUrl } from '../lib/validators';
 import { SunmedxLogo } from './SunmedxLogo';
 import type { PublicShare } from '../types/workspace';
 
@@ -36,6 +36,13 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
     share?.contentText || ''
   );
 
+  const accentColor =
+    share?.portalAccentColor && isValidOptionalHexColor(share.portalAccentColor)
+      ? share.portalAccentColor
+      : '#211D70';
+  const hasCustomLogo = Boolean(share?.portalLogoUrl && isValidOptionalHttpsUrl(share.portalLogoUrl));
+  const portalName = share?.portalBrandName?.trim() || '';
+
   const handleDownload = () => {
     if (!share) return;
     let blob: Blob;
@@ -59,7 +66,27 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="bg-white border-b border-slate-200 px-6 h-14 flex items-center justify-between">
-        <SunmedxLogo variant="light" size="sm" />
+        <div className="flex items-center gap-3 min-w-0">
+          {hasCustomLogo && (
+            <img
+              src={share?.portalLogoUrl}
+              alt={portalName || 'Clinic Portal Logo'}
+              className="h-7 w-auto object-contain rounded"
+            />
+          )}
+          {portalName ? (
+            <span className="font-display text-sm font-bold text-slate-900 truncate">
+              {portalName}
+            </span>
+          ) : (
+            !share?.hidePlatformBranding && <SunmedxLogo variant="light" size="sm" />
+          )}
+          {portalName && !share?.hidePlatformBranding && (
+            <span className="hidden sm:inline text-[11px] text-slate-400">
+              Powered by Sunmedx
+            </span>
+          )}
+        </div>
         {onBackToWorkspace && (
           <button
             type="button"
@@ -86,7 +113,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
           <div className="max-w-2xl w-full bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
               <div className="flex items-center gap-3 min-w-0">
-                <FileText className="w-5 h-5 text-[#211D70] shrink-0" />
+                <FileText className="w-5 h-5 shrink-0" style={{ color: accentColor }} />
                 <div className="min-w-0">
                   <h1 className="font-display text-base font-semibold text-slate-900 truncate">
                     {share.name}
@@ -99,7 +126,8 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({
               <button
                 type="button"
                 onClick={handleDownload}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] rounded-lg cursor-pointer"
+                style={{ backgroundColor: accentColor }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white hover:opacity-90 rounded-lg cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download File</span>

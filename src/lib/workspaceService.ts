@@ -15,10 +15,24 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { getPlanDefinition } from './plans';
-import { clampStr, emailToRouteDocId, LIMITS, randomId, REGEX, slugify, todayDateStr } from './validators';
+import { htmlToPlainText, sanitizeEmailHtml } from './htmlSanitizer';
+import { getPlanDefinition, PLAN_CATALOG } from './plans';
+import {
+  clampStr,
+  emailToRouteDocId,
+  isValidOptionalHexColor,
+  isValidOptionalHttpsUrl,
+  LIMITS,
+  randomId,
+  REGEX,
+  slugify,
+  todayDateStr,
+} from './validators';
 import type {
   AdminUser,
+  AiCategory,
+  AiPriority,
+  BillingCurrency,
   BillingServerStatus,
   BookingProfile,
   BookingRequest,
@@ -29,9 +43,13 @@ import type {
   DomainEnquiry,
   DriveFile,
   EnquiryStatus,
+  GatewayCatalog,
+  InboxDensity,
+  InboxThemeMode,
   MailboxRoute,
   MailMessage,
   OutboundProvider,
+  PaymentGatewayId,
   PlanTier,
   PublicShare,
   UserProfile,
@@ -193,12 +211,15 @@ export async function createMailMessage(
   const id = randomId('msg');
   const path = `users/${uid}/messages/${id}`;
   try {
-    const bodyText = clampStr(input.bodyText, LIMITS.BODY_MAX);
+    const cleanHtml = input.bodyHtml ? clampStr(sanitizeEmailHtml(input.bodyHtml), LIMITS.BODY_HTML_MAX) : '';
+    const derivedText = input.bodyText || (cleanHtml ? htmlToPlainText(cleanHtml) : '');
+    const bodyText = clampStr(derivedText, LIMITS.BODY_MAX);
     const snippet = clampStr(input.snippet || bodyText.replace(/\s+/g, ' '), LIMITS.SNIPPET_MAX);
     const attachmentNames = (input.attachmentNames || []).slice(0, 5).map((n) => clampStr(n, LIMITS.FILE_NAME_MAX));
     const attachmentDriveIds = (input.attachmentDriveIds || []).slice(0, 5).filter((idVal) => REGEX.ID.test(idVal));
+    const labels = (input.labels || []).slice(0, 8).map((l) => clampStr(l, LIMITS.LABEL_MAX)).filter(Boolean);
 
-    await setDoc(doc(db, 'users', uid, 'messages', id), {
+    const payload: Record<string, unknown> = {
       ownerUid: uid,
       folder: input.folder,
       threadId: REGEX.ID.test(input.threadId) ? input.threadId : randomId('thr'),
@@ -215,7 +236,15 @@ export async function createMailMessage(
       attachmentDriveIds,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (cleanHtml) {
+      payload.bodyHtml = cleanHtml;
+    }
+    if (labels.length > 0) {
+      payload.labels = labels;
+    }
+
+    await setDoc(doc(db, 'users', uid, 'messages', id), payload);
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -244,22 +273,28 @@ export async function updateDraftAndMaybeSend(
   updates: Pick<
     MailMessage,
     'folder' | 'toEmail' | 'subject' | 'snippet' | 'bodyText' | 'deliveryStatus' | 'attachmentNames' | 'attachmentDriveIds' | 'isRead'
-  >
+  > & { bodyHtml?: string }
 ): Promise<void> {
   const path = `users/${uid}/messages/${messageId}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'messages', messageId), {
+    const cleanHtml = updates.bodyHtml ? clampStr(sanitizeEmailHtml(updates.bodyHtml), LIMITS.BODY_HTML_MAX) : '';
+    const derivedText = updates.bodyText || (cleanHtml ? htmlToPlainText(cleanHtml) : '');
+    const payload: Record<string, unknown> = {
       folder: updates.folder,
       toEmail: clampStr(updates.toEmail, LIMITS.EMAIL_MAX),
       subject: clampStr(updates.subject || '(No Subject)', LIMITS.SUBJECT_MAX),
-      snippet: clampStr(updates.snippet || updates.bodyText.replace(/\s+/g, ' '), LIMITS.SNIPPET_MAX),
-      bodyText: clampStr(updates.bodyText, LIMITS.BODY_MAX),
+      snippet: clampStr(updates.snippet || derivedText.replace(/\s+/g, ' '), LIMITS.SNIPPET_MAX),
+      bodyText: clampStr(derivedText, LIMITS.BODY_MAX),
       deliveryStatus: updates.deliveryStatus,
       attachmentNames: updates.attachmentNames.slice(0, 5).map((n) => clampStr(n, LIMITS.FILE_NAME_MAX)),
       attachmentDriveIds: updates.attachmentDriveIds.slice(0, 5).filter((idVal) => REGEX.ID.test(idVal)),
       isRead: Boolean(updates.isRead),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (updates.bodyHtml !== undefined) {
+      payload.bodyHtml = cleanHtml;
+    }
+    await updateDoc(doc(db, 'users', uid, 'messages', messageId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -435,35 +470,52 @@ export async function saveBookingProfile(
     const endHour = Math.max(startHour + 1, Math.min(23, Math.round(input.endHour)));
     const durationMinutes = Math.max(15, Math.min(120, Math.round(input.durationMinutes)));
 
+    const depositEnabled = Boolean(input.depositEnabled);
+    const depositAmount = depositEnabled
+      ? Math.max(0, Math.min(1000000, Math.round(Number(input.depositAmount || 0))))
+      : 0;
+    const depositCurrency: BillingCurrency = input.depositCurrency === 'USD' ? 'USD' : 'INR';
+    const portalBrandName = clampStr(input.portalBrandName || '', LIMITS.NAME_MAX);
+    const portalLogoUrl = clampStr(input.portalLogoUrl || '', LIMITS.URL_MAX);
+    const portalAccentColor = clampStr(input.portalAccentColor || '', 7);
+    const hidePlatformBranding = Boolean(input.hidePlatformBranding);
+
+    if (!isValidOptionalHttpsUrl(portalLogoUrl)) {
+      throw new Error('Clinic portal logo URL must start with https://');
+    }
+    if (!isValidOptionalHexColor(portalAccentColor)) {
+      throw new Error('Clinic portal accent color must be a valid #RRGGBB hex code.');
+    }
+
+    const commonFields = {
+      displayName: clampStr(input.displayName, LIMITS.NAME_MAX) || 'Sunmedx Specialist',
+      title: clampStr(input.title, LIMITS.BOOKING_TITLE_MAX) || '30-Minute Consultation',
+      description: clampStr(input.description, LIMITS.BOOKING_DESC_MAX),
+      durationMinutes,
+      timezone: clampStr(input.timezone, LIMITS.TIMEZONE_MAX) || 'UTC',
+      startHour,
+      endHour,
+      workingDays,
+      isActive: Boolean(input.isActive),
+      depositEnabled,
+      depositAmount,
+      depositCurrency,
+      portalBrandName,
+      portalLogoUrl,
+      portalAccentColor,
+      hidePlatformBranding,
+      updatedAt: serverTimestamp(),
+    };
+
     if (!existingSnap.exists()) {
       await setDoc(ref, {
         ownerUid: uid,
         slug: cleanSlug,
-        displayName: clampStr(input.displayName, LIMITS.NAME_MAX) || 'Sunmedx Specialist',
-        title: clampStr(input.title, LIMITS.BOOKING_TITLE_MAX) || '30-Minute Consultation',
-        description: clampStr(input.description, LIMITS.BOOKING_DESC_MAX),
-        durationMinutes,
-        timezone: clampStr(input.timezone, LIMITS.TIMEZONE_MAX) || 'UTC',
-        startHour,
-        endHour,
-        workingDays,
-        isActive: Boolean(input.isActive),
+        ...commonFields,
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(ref, {
-        displayName: clampStr(input.displayName, LIMITS.NAME_MAX) || 'Sunmedx Specialist',
-        title: clampStr(input.title, LIMITS.BOOKING_TITLE_MAX) || '30-Minute Consultation',
-        description: clampStr(input.description, LIMITS.BOOKING_DESC_MAX),
-        durationMinutes,
-        timezone: clampStr(input.timezone, LIMITS.TIMEZONE_MAX) || 'UTC',
-        startHour,
-        endHour,
-        workingDays,
-        isActive: Boolean(input.isActive),
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(ref, commonFields);
     }
     return cleanSlug;
   } catch (err) {
@@ -501,6 +553,11 @@ export async function submitPublicBooking(input: {
   dateStr: string;
   startMinutes: number;
   guestTimezone: string;
+  paymentStatus?: 'not_required' | 'paid' | 'pending';
+  paymentGateway?: PaymentGatewayId | 'sandbox' | 'none';
+  paymentAmount?: number;
+  paymentCurrency?: BillingCurrency;
+  paymentReference?: string;
 }): Promise<string> {
   const bookingId = randomId('bk');
   const slug = input.profile.slug;
@@ -510,7 +567,7 @@ export async function submitPublicBooking(input: {
     const bookingRef = doc(db, 'bookingProfiles', slug, 'bookings', bookingId);
     const busyRef = doc(db, 'bookingProfiles', slug, 'busySlots', bookingId);
 
-    batch.set(bookingRef, {
+    const bookingPayload: Record<string, unknown> = {
       ownerUid: input.profile.ownerUid,
       slug,
       guestName: clampStr(input.guestName, LIMITS.NAME_MAX),
@@ -521,9 +578,16 @@ export async function submitPublicBooking(input: {
       durationMinutes: Math.round(input.profile.durationMinutes),
       timezone: clampStr(input.guestTimezone, LIMITS.TIMEZONE_MAX) || 'UTC',
       status: 'confirmed',
+      paymentStatus: input.paymentStatus || (input.profile.depositEnabled ? 'paid' : 'not_required'),
+      paymentGateway: input.paymentGateway || 'none',
+      paymentAmount: Math.max(0, Math.round(Number(input.paymentAmount ?? input.profile.depositAmount ?? 0))),
+      paymentCurrency: input.paymentCurrency || input.profile.depositCurrency || 'INR',
+      paymentReference: clampStr(input.paymentReference || '', LIMITS.UID_MAX),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    batch.set(bookingRef, bookingPayload);
 
     batch.set(busyRef, {
       ownerUid: input.profile.ownerUid,
@@ -551,6 +615,12 @@ export async function createDriveFile(
     sizeBytes: number;
     contentText: string;
     isPublic: boolean;
+    portalBranding?: {
+      portalBrandName?: string;
+      portalLogoUrl?: string;
+      portalAccentColor?: string;
+      hidePlatformBranding?: boolean;
+    };
   }
 ): Promise<string> {
   const fileId = randomId('drv');
@@ -577,7 +647,10 @@ export async function createDriveFile(
     });
 
     if (input.isPublic) {
-      await setDoc(doc(db, 'publicShares', shareSlug), {
+      const portalBrandName = clampStr(input.portalBranding?.portalBrandName || '', LIMITS.NAME_MAX);
+      const portalLogoUrl = clampStr(input.portalBranding?.portalLogoUrl || '', LIMITS.URL_MAX);
+      const portalAccentColor = clampStr(input.portalBranding?.portalAccentColor || '', 7);
+      const sharePayload: Record<string, unknown> = {
         ownerUid: uid,
         fileId,
         shareSlug,
@@ -586,9 +659,14 @@ export async function createDriveFile(
         sizeBytes,
         contentText,
         isActive: true,
+        portalBrandName,
+        portalLogoUrl: isValidOptionalHttpsUrl(portalLogoUrl) ? portalLogoUrl : '',
+        portalAccentColor: isValidOptionalHexColor(portalAccentColor) ? portalAccentColor : '',
+        hidePlatformBranding: Boolean(input.portalBranding?.hidePlatformBranding),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      await setDoc(doc(db, 'publicShares', shareSlug), sharePayload);
     }
 
     return fileId;
@@ -597,7 +675,17 @@ export async function createDriveFile(
   }
 }
 
-export async function toggleDriveFileShare(uid: string, file: DriveFile, makePublic: boolean): Promise<void> {
+export async function toggleDriveFileShare(
+  uid: string,
+  file: DriveFile,
+  makePublic: boolean,
+  portalBranding?: {
+    portalBrandName?: string;
+    portalLogoUrl?: string;
+    portalAccentColor?: string;
+    hidePlatformBranding?: boolean;
+  }
+): Promise<void> {
   const path = `users/${uid}/driveFiles/${file.id}`;
   try {
     const fileRef = doc(db, 'users', uid, 'driveFiles', file.id);
@@ -610,6 +698,18 @@ export async function toggleDriveFileShare(uid: string, file: DriveFile, makePub
       updatedAt: serverTimestamp(),
     });
 
+    const portalBrandName = clampStr(portalBranding?.portalBrandName || '', LIMITS.NAME_MAX);
+    const portalLogoUrl = clampStr(portalBranding?.portalLogoUrl || '', LIMITS.URL_MAX);
+    const portalAccentColor = clampStr(portalBranding?.portalAccentColor || '', 7);
+    const safeBranding = portalBranding
+      ? {
+          portalBrandName,
+          portalLogoUrl: isValidOptionalHttpsUrl(portalLogoUrl) ? portalLogoUrl : '',
+          portalAccentColor: isValidOptionalHexColor(portalAccentColor) ? portalAccentColor : '',
+          hidePlatformBranding: Boolean(portalBranding.hidePlatformBranding),
+        }
+      : {};
+
     if (!shareSnap.exists()) {
       if (makePublic) {
         batch.set(shareRef, {
@@ -621,6 +721,7 @@ export async function toggleDriveFileShare(uid: string, file: DriveFile, makePub
           sizeBytes: file.sizeBytes,
           contentText: file.contentText.slice(0, LIMITS.FILE_CONTENT_MAX),
           isActive: true,
+          ...safeBranding,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -629,6 +730,7 @@ export async function toggleDriveFileShare(uid: string, file: DriveFile, makePub
       batch.update(shareRef, {
         isActive: makePublic,
         name: clampStr(file.name, LIMITS.FILE_NAME_MAX),
+        ...safeBranding,
         updatedAt: serverTimestamp(),
       });
     }
@@ -636,6 +738,43 @@ export async function toggleDriveFileShare(uid: string, file: DriveFile, makePub
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncPublicShareBranding(
+  uid: string,
+  branding: {
+    portalBrandName: string;
+    portalLogoUrl: string;
+    portalAccentColor: string;
+    hidePlatformBranding: boolean;
+  }
+): Promise<void> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'publicShares'), where('ownerUid', '==', uid), limit(50))
+    );
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    const portalBrandName = clampStr(branding.portalBrandName, LIMITS.NAME_MAX);
+    const portalLogoUrl = isValidOptionalHttpsUrl(branding.portalLogoUrl)
+      ? clampStr(branding.portalLogoUrl, LIMITS.URL_MAX)
+      : '';
+    const portalAccentColor = isValidOptionalHexColor(branding.portalAccentColor)
+      ? clampStr(branding.portalAccentColor, 7)
+      : '';
+    for (const shareDoc of snap.docs) {
+      batch.update(shareDoc.ref, {
+        portalBrandName,
+        portalLogoUrl,
+        portalAccentColor,
+        hidePlatformBranding: Boolean(branding.hidePlatformBranding),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Non-fatal branding sync
   }
 }
 
@@ -827,6 +966,7 @@ export async function dispatchMailViaApi(params: {
   to: string;
   subject: string;
   text: string;
+  html?: string;
   attachments?: Array<{ filename: string; contentText: string }>;
 }): Promise<{
   ok: boolean;
@@ -836,10 +976,14 @@ export async function dispatchMailViaApi(params: {
   error?: string;
 }> {
   const headers = await getBearerHeaders(true);
+  const payload = {
+    ...params,
+    ...(params.html ? { html: sanitizeEmailHtml(params.html) } : {}),
+  };
   const res = await fetch('/api/mail/send', {
     method: 'POST',
     headers,
-    body: JSON.stringify(params),
+    body: JSON.stringify(payload),
   });
   return (await res.json()) as {
     ok: boolean;
@@ -1533,6 +1677,358 @@ export async function confirmRazorpayPayment(params: {
     body: JSON.stringify(params),
   });
   return (await res.json()) as { ok: boolean; billing?: WorkspaceSubscription; error?: string };
+}
+
+export const DEFAULT_GATEWAY_CATALOG: GatewayCatalog = {
+  razorpayEnabled: true,
+  razorpayProPlanId: '',
+  razorpayTeamPlanId: '',
+  stripeEnabled: true,
+  stripeProPriceId: '',
+  stripeTeamPriceId: '',
+  paypalEnabled: true,
+  paypalProPlanId: '',
+  paypalTeamPlanId: '',
+  proMonthlyInr: PLAN_CATALOG.pro.priceMonthlyInr,
+  teamMonthlyInr: PLAN_CATALOG.team.priceMonthlyInr,
+  proMonthlyUsd: PLAN_CATALOG.pro.priceMonthlyUsd,
+  teamMonthlyUsd: PLAN_CATALOG.team.priceMonthlyUsd,
+  defaultCurrency: 'INR',
+  updatedBy: PRIMARY_ADMIN_EMAIL,
+};
+
+export async function fetchGatewayCatalog(): Promise<GatewayCatalog> {
+  try {
+    const snap = await getDoc(doc(db, 'gatewayCatalog', 'default'));
+    if (!snap.exists()) return DEFAULT_GATEWAY_CATALOG;
+    return { ...DEFAULT_GATEWAY_CATALOG, ...(snap.data() as Partial<GatewayCatalog>) };
+  } catch {
+    return DEFAULT_GATEWAY_CATALOG;
+  }
+}
+
+export async function saveGatewayCatalog(
+  catalog: Omit<GatewayCatalog, 'updatedBy' | 'updatedAt'>,
+  adminEmail: string
+): Promise<void> {
+  const path = 'gatewayCatalog/default';
+  try {
+    await setDoc(doc(db, 'gatewayCatalog', 'default'), {
+      razorpayEnabled: Boolean(catalog.razorpayEnabled),
+      razorpayProPlanId: clampStr(catalog.razorpayProPlanId || '', LIMITS.UID_MAX),
+      razorpayTeamPlanId: clampStr(catalog.razorpayTeamPlanId || '', LIMITS.UID_MAX),
+      stripeEnabled: Boolean(catalog.stripeEnabled),
+      stripeProPriceId: clampStr(catalog.stripeProPriceId || '', LIMITS.UID_MAX),
+      stripeTeamPriceId: clampStr(catalog.stripeTeamPriceId || '', LIMITS.UID_MAX),
+      paypalEnabled: Boolean(catalog.paypalEnabled),
+      paypalProPlanId: clampStr(catalog.paypalProPlanId || '', LIMITS.UID_MAX),
+      paypalTeamPlanId: clampStr(catalog.paypalTeamPlanId || '', LIMITS.UID_MAX),
+      proMonthlyInr: Math.max(0, Math.min(1000000, Math.round(Number(catalog.proMonthlyInr) || 0))),
+      teamMonthlyInr: Math.max(0, Math.min(1000000, Math.round(Number(catalog.teamMonthlyInr) || 0))),
+      proMonthlyUsd: Math.max(0, Math.min(100000, Math.round(Number(catalog.proMonthlyUsd) || 0))),
+      teamMonthlyUsd: Math.max(0, Math.min(100000, Math.round(Number(catalog.teamMonthlyUsd) || 0))),
+      defaultCurrency: catalog.defaultCurrency === 'USD' ? 'USD' : 'INR',
+      updatedBy: clampStr(adminEmail.toLowerCase(), LIMITS.EMAIL_MAX) || PRIMARY_ADMIN_EMAIL,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createUnifiedBillingCheckout(params: {
+  gateway: PaymentGatewayId;
+  planTier: 'pro' | 'team';
+  currency: BillingCurrency;
+}): Promise<{
+  ok: boolean;
+  gateway?: PaymentGatewayId;
+  mode?: 'live' | 'sandbox';
+  checkoutUrl?: string;
+  shortUrl?: string;
+  sessionId?: string;
+  orderId?: string;
+  subscriptionId?: string;
+  paymentLinkId?: string;
+  detail?: string;
+  error?: string;
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/billing/create-checkout', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    gateway?: PaymentGatewayId;
+    mode?: 'live' | 'sandbox';
+    checkoutUrl?: string;
+    shortUrl?: string;
+    sessionId?: string;
+    orderId?: string;
+    subscriptionId?: string;
+    paymentLinkId?: string;
+    detail?: string;
+    error?: string;
+  };
+}
+
+export async function confirmUnifiedBillingPayment(params: {
+  gateway: PaymentGatewayId;
+  planTier: 'pro' | 'team';
+  currency?: BillingCurrency;
+  stripe_session_id?: string;
+  paypal_order_id?: string;
+  paypal_subscription_id?: string;
+  razorpay_payment_id?: string;
+  razorpay_subscription_id?: string;
+  razorpay_payment_link_id?: string;
+  razorpay_payment_link_reference_id?: string;
+  razorpay_payment_link_status?: string;
+  razorpay_signature?: string;
+}): Promise<{ ok: boolean; billing?: WorkspaceSubscription; error?: string }> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/billing/confirm', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as { ok: boolean; billing?: WorkspaceSubscription; error?: string };
+}
+
+export async function createBookingDepositCheckout(params: {
+  slug: string;
+  gateway: PaymentGatewayId;
+  guestName: string;
+  guestEmail: string;
+  dateStr: string;
+  startMinutes: number;
+}): Promise<{
+  ok: boolean;
+  mode?: 'live' | 'sandbox';
+  gateway?: PaymentGatewayId | 'sandbox';
+  checkoutUrl?: string;
+  shortUrl?: string;
+  paymentReference?: string;
+  amount?: number;
+  currency?: BillingCurrency;
+  detail?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/bookings/create-checkout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    mode?: 'live' | 'sandbox';
+    gateway?: PaymentGatewayId | 'sandbox';
+    checkoutUrl?: string;
+    shortUrl?: string;
+    paymentReference?: string;
+    amount?: number;
+    currency?: BillingCurrency;
+    detail?: string;
+    error?: string;
+  };
+}
+
+export async function confirmBookingDepositPayment(params: {
+  slug: string;
+  gateway: PaymentGatewayId;
+  stripe_session_id?: string;
+  paypal_order_id?: string;
+  razorpay_payment_id?: string;
+  razorpay_payment_link_id?: string;
+  razorpay_payment_link_reference_id?: string;
+  razorpay_payment_link_status?: string;
+  razorpay_signature?: string;
+}): Promise<{
+  ok: boolean;
+  verified?: boolean;
+  paymentReference?: string;
+  paymentGateway?: PaymentGatewayId;
+  paymentAmount?: number;
+  paymentCurrency?: BillingCurrency;
+  error?: string;
+}> {
+  const res = await fetch('/api/bookings/confirm-payment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    verified?: boolean;
+    paymentReference?: string;
+    paymentGateway?: PaymentGatewayId;
+    paymentAmount?: number;
+    paymentCurrency?: BillingCurrency;
+    error?: string;
+  };
+}
+
+export async function updateUserWorkspacePrefs(
+  uid: string,
+  prefs: {
+    themeMode?: InboxThemeMode;
+    density?: InboxDensity;
+    customLabels?: string[];
+    signatureHtml?: string;
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (prefs.themeMode !== undefined) {
+      payload.themeMode = prefs.themeMode;
+    }
+    if (prefs.density !== undefined) {
+      payload.density = prefs.density;
+    }
+    if (prefs.customLabels !== undefined) {
+      payload.customLabels = prefs.customLabels
+        .slice(0, 12)
+        .map((l) => clampStr(l, LIMITS.LABEL_MAX))
+        .filter(Boolean);
+    }
+    if (prefs.signatureHtml !== undefined) {
+      payload.signatureHtml = clampStr(sanitizeEmailHtml(prefs.signatureHtml), LIMITS.SIGNATURE_HTML_MAX);
+    }
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateMessageLabels(
+  uid: string,
+  messageId: string,
+  labels: string[]
+): Promise<void> {
+  const path = `users/${uid}/messages/${messageId}`;
+  try {
+    const cleanLabels = labels
+      .slice(0, 8)
+      .map((l) => clampStr(l, LIMITS.LABEL_MAX))
+      .filter(Boolean);
+    await updateDoc(doc(db, 'users', uid, 'messages', messageId), {
+      labels: cleanLabels,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function snoozeMailMessage(
+  uid: string,
+  messageId: string,
+  snoozedUntilIso: string
+): Promise<void> {
+  const path = `users/${uid}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'messages', messageId), {
+      snoozedUntil: clampStr(snoozedUntilIso, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function resurfaceSnoozedMessages(uid: string, messages: MailMessage[]): Promise<number> {
+  const now = Date.now();
+  const due = messages.filter((m) => {
+    if (!m.snoozedUntil) return false;
+    const ts = Date.parse(m.snoozedUntil);
+    return !Number.isNaN(ts) && ts <= now;
+  });
+  if (due.length === 0) return 0;
+  try {
+    const batch = writeBatch(db);
+    for (const msg of due.slice(0, 20)) {
+      batch.update(doc(db, 'users', uid, 'messages', msg.id), {
+        snoozedUntil: '',
+        isRead: false,
+        folder: msg.folder === 'archive' ? 'inbox' : msg.folder,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return due.length;
+  } catch {
+    return 0;
+  }
+}
+
+export async function saveMessageAiResult(
+  uid: string,
+  messageId: string,
+  result: {
+    aiSummary?: string;
+    aiPriority?: AiPriority;
+    aiCategory?: AiCategory;
+  }
+): Promise<void> {
+  const path = `users/${uid}/messages/${messageId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (result.aiSummary !== undefined) {
+      payload.aiSummary = clampStr(result.aiSummary, LIMITS.AI_SUMMARY_MAX);
+    }
+    if (result.aiPriority !== undefined) {
+      payload.aiPriority = result.aiPriority;
+    }
+    if (result.aiCategory !== undefined) {
+      payload.aiCategory = result.aiCategory;
+    }
+    await updateDoc(doc(db, 'users', uid, 'messages', messageId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function callAiMailAssist(params: {
+  task: 'summarize' | 'draft_reply' | 'triage';
+  subject: string;
+  bodyText: string;
+  fromName?: string;
+  fromEmail?: string;
+  tone?: 'concise' | 'clinical' | 'warm';
+  customInstruction?: string;
+}): Promise<{
+  ok: boolean;
+  summary?: string;
+  replySubject?: string;
+  replyText?: string;
+  replyHtml?: string;
+  priority?: AiPriority;
+  category?: AiCategory;
+  suggestedLabel?: string;
+  error?: string;
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/ai/mail-assist', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    summary?: string;
+    replySubject?: string;
+    replyText?: string;
+    replyHtml?: string;
+    priority?: AiPriority;
+    category?: AiCategory;
+    suggestedLabel?: string;
+    error?: string;
+  };
 }
 
 export async function claimApprovedEnquiryOnLogin(): Promise<{

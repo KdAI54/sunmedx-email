@@ -2,6 +2,10 @@ export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'billing' | 'admi
 
 export type PlanTier = 'starter' | 'pro' | 'team';
 
+export type BillingCurrency = 'INR' | 'USD';
+
+export type PaymentGatewayId = 'razorpay' | 'stripe' | 'paypal';
+
 export type BillingStatus = 'free' | 'active' | 'pending' | 'past_due' | 'cancelled';
 
 export type EnquiryStatus =
@@ -11,7 +15,7 @@ export type EnquiryStatus =
   | 'provisioned'
   | 'rejected';
 
-export type MailFolder = 'inbox' | 'starred' | 'sent' | 'drafts' | 'spam' | 'archive' | 'trash';
+export type MailFolder = 'inbox' | 'starred' | 'snoozed' | 'sent' | 'drafts' | 'spam' | 'archive' | 'trash';
 
 export type OutboundProvider = 'auto' | 'resend' | 'brevo' | 'cloudflare';
 
@@ -24,6 +28,12 @@ export type DeliveryStatus =
   | 'draft'
   | 'failed';
 
+export type InboxThemeMode = 'light' | 'paper' | 'midnight';
+export type InboxDensity = 'comfortable' | 'compact';
+
+export type AiPriority = 'high' | 'normal' | 'low';
+export type AiCategory = 'clinical' | 'billing' | 'scheduling' | 'general';
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -31,7 +41,30 @@ export interface UserProfile {
   activeDomain: string;
   senderLocalPart: string;
   timezone: string;
+  themeMode?: InboxThemeMode;
+  density?: InboxDensity;
+  customLabels?: string[];
+  signatureHtml?: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GatewayCatalog {
+  razorpayEnabled: boolean;
+  razorpayProPlanId: string;
+  razorpayTeamPlanId: string;
+  stripeEnabled: boolean;
+  stripeProPriceId: string;
+  stripeTeamPriceId: string;
+  paypalEnabled: boolean;
+  paypalProPlanId: string;
+  paypalTeamPlanId: string;
+  proMonthlyInr: number;
+  teamMonthlyInr: number;
+  proMonthlyUsd: number;
+  teamMonthlyUsd: number;
+  defaultCurrency: BillingCurrency;
+  updatedBy: string;
   updatedAt?: unknown;
 }
 
@@ -76,6 +109,12 @@ export interface WorkspaceSubscription {
   razorpayCustomerId: string;
   razorpaySubscriptionId: string;
   razorpayPaymentId: string;
+  gatewayProvider?: 'none' | 'razorpay' | 'stripe' | 'paypal' | 'admin';
+  billingCurrency?: BillingCurrency;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  paypalSubscriptionId?: string;
+  paypalOrderId?: string;
   maxMailboxes: number;
   maxCustomDomains: number;
   maxDriveBytes: number;
@@ -100,7 +139,7 @@ export interface DomainConfig {
 export interface MailMessage {
   id: string;
   ownerUid: string;
-  folder: Exclude<MailFolder, 'starred'>;
+  folder: Exclude<MailFolder, 'starred' | 'snoozed'>;
   threadId: string;
   fromEmail: string;
   fromName: string;
@@ -108,6 +147,12 @@ export interface MailMessage {
   subject: string;
   snippet: string;
   bodyText: string;
+  bodyHtml?: string;
+  labels?: string[];
+  snoozedUntil?: string;
+  aiSummary?: string;
+  aiPriority?: AiPriority;
+  aiCategory?: AiCategory;
   isRead: boolean;
   isStarred: boolean;
   deliveryStatus: DeliveryStatus;
@@ -158,6 +203,13 @@ export interface BookingProfile {
   endHour: number;
   workingDays: number[];
   isActive: boolean;
+  depositEnabled?: boolean;
+  depositAmount?: number;
+  depositCurrency?: BillingCurrency;
+  portalBrandName?: string;
+  portalLogoUrl?: string;
+  portalAccentColor?: string;
+  hidePlatformBranding?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -174,6 +226,11 @@ export interface BookingRequest {
   durationMinutes: number;
   timezone: string;
   status: 'confirmed' | 'cancelled';
+  paymentStatus?: 'not_required' | 'paid' | 'pending';
+  paymentGateway?: PaymentGatewayId | 'sandbox' | 'none';
+  paymentAmount?: number;
+  paymentCurrency?: BillingCurrency;
+  paymentReference?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -211,6 +268,10 @@ export interface PublicShare {
   sizeBytes: number;
   contentText: string;
   isActive: boolean;
+  portalBrandName?: string;
+  portalLogoUrl?: string;
+  portalAccentColor?: string;
+  hidePlatformBranding?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -231,6 +292,9 @@ export interface MailServerStatus {
   inboundWebhookConfigured: boolean;
   brevoWebhookConfigured?: boolean;
   razorpayConfigured?: boolean;
+  stripeConfigured?: boolean;
+  paypalConfigured?: boolean;
+  geminiConfigured?: boolean;
   appUrl: string;
 }
 
@@ -238,6 +302,13 @@ export interface BillingServerStatus {
   razorpayConfigured: boolean;
   proPlanConfigured: boolean;
   teamPlanConfigured: boolean;
+  stripeConfigured?: boolean;
+  stripeProConfigured?: boolean;
+  stripeTeamConfigured?: boolean;
+  paypalConfigured?: boolean;
+  paypalProConfigured?: boolean;
+  paypalTeamConfigured?: boolean;
+  paypalMode?: 'sandbox' | 'live';
   mode: 'live' | 'sandbox';
 }
 

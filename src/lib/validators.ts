@@ -11,6 +11,10 @@ export const LIMITS = {
   SUBJECT_MAX: 240,
   SNIPPET_MAX: 300,
   BODY_MAX: 50000,
+  BODY_HTML_MAX: 100000,
+  SIGNATURE_HTML_MAX: 4000,
+  LABEL_MAX: 64,
+  AI_SUMMARY_MAX: 1000,
   EVENT_TITLE_MAX: 140,
   EVENT_DESC_MAX: 1000,
   BOOKING_TITLE_MAX: 120,
@@ -32,10 +36,24 @@ export const REGEX = {
   LOCAL_PART: /^[a-zA-Z0-9._-]+$/,
   EMAIL: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
   DATE_STR: /^\d{4}-\d{2}-\d{2}$/,
+  HEX_COLOR: /^#[0-9a-fA-F]{6}$/,
+  HTTPS_URL: /^https:\/\/[^\s"'<>]+$/i,
 } as const;
+
+export default LIMITS;
 
 export function clampStr(val: string, maxLen: number): string {
   return val.trim().slice(0, maxLen);
+}
+
+export function isValidOptionalHexColor(val: string): boolean {
+  const trimmed = val.trim();
+  return !trimmed || REGEX.HEX_COLOR.test(trimmed);
+}
+
+export function isValidOptionalHttpsUrl(val: string): boolean {
+  const trimmed = val.trim();
+  return !trimmed || (trimmed.length <= LIMITS.URL_MAX && REGEX.HTTPS_URL.test(trimmed));
 }
 
 export function slugify(val: string): string {

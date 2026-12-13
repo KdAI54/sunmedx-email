@@ -14,12 +14,22 @@ import {
   deleteCalendarEvent,
   saveBookingProfile,
   saveCalendarEvent,
+  syncPublicShareBranding,
 } from '../lib/workspaceService';
-import { formatMinutes, LIMITS, slugify, todayDateStr } from '../lib/validators';
+import {
+  formatMinutes,
+  isValidOptionalHexColor,
+  isValidOptionalHttpsUrl,
+  LIMITS,
+  slugify,
+  todayDateStr,
+} from '../lib/validators';
 import type {
+  BillingCurrency,
   BookingProfile,
   BookingRequest,
   CalendarEvent,
+  PlanTier,
   UserProfile,
 } from '../types/workspace';
 
@@ -30,6 +40,8 @@ interface CalendarViewProps {
   bookings: BookingRequest[];
   searchQuery: string;
   loading: boolean;
+  isAdmin?: boolean;
+  planTier?: PlanTier;
   onOpenPublicBooking: (slug: string) => void;
   onNotify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }
@@ -49,9 +61,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   bookings,
   searchQuery,
   loading,
+  isAdmin = false,
+  planTier = 'starter',
   onOpenPublicBooking,
   onNotify,
 }) => {
+  const hasProFeatures = isAdmin || planTier === 'pro' || planTier === 'team';
   const [anchorDate, setAnchorDate] = useState(todayDateStr());
   const [showEventModal, setShowEventModal] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
@@ -85,6 +100,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     bookingProfile?.workingDays || [1, 2, 3, 4, 5]
   );
   const [bpActive, setBpActive] = useState(bookingProfile?.isActive ?? true);
+
+  // Paid deposits & white-label clinic portal state (Pro / Team / Admin)
+  const [bpDepositEnabled, setBpDepositEnabled] = useState(Boolean(bookingProfile?.depositEnabled));
+  const [bpDepositAmount, setBpDepositAmount] = useState(Number(bookingProfile?.depositAmount ?? 500));
+  const [bpDepositCurrency, setBpDepositCurrency] = useState<BillingCurrency>(
+    bookingProfile?.depositCurrency === 'USD' ? 'USD' : 'INR'
+  );
+  const [bpPortalBrandName, setBpPortalBrandName] = useState(bookingProfile?.portalBrandName || '');
+  const [bpPortalLogoUrl, setBpPortalLogoUrl] = useState(bookingProfile?.portalLogoUrl || '');
+  const [bpPortalAccentColor, setBpPortalAccentColor] = useState(
+    bookingProfile?.portalAccentColor || '#211D70'
+  );
+  const [bpHideBranding, setBpHideBranding] = useState(Boolean(bookingProfile?.hidePlatformBranding));
+
   const [savingBp, setSavingBp] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -98,6 +127,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setBpEndHour(bookingProfile.endHour);
     setBpWorkingDays(bookingProfile.workingDays);
     setBpActive(bookingProfile.isActive);
+    setBpDepositEnabled(Boolean(bookingProfile.depositEnabled));
+    setBpDepositAmount(Number(bookingProfile.depositAmount ?? 500));
+    setBpDepositCurrency(bookingProfile.depositCurrency === 'USD' ? 'USD' : 'INR');
+    setBpPortalBrandName(bookingProfile.portalBrandName || '');
+    setBpPortalLogoUrl(bookingProfile.portalLogoUrl || '');
+    setBpPortalAccentColor(bookingProfile.portalAccentColor || '#211D70');
+    setBpHideBranding(Boolean(bookingProfile.hidePlatformBranding));
   }, [bookingProfile]);
 
   const weekDates = useMemo(() => {
@@ -119,6 +155,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         startMinutes: e.startMinutes,
         durationMinutes: e.durationMinutes,
         attendee: e.attendeeName || e.attendeeEmail,
+        paymentNote: '',
         rawEvent: e,
       }));
 
@@ -132,6 +169,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         startMinutes: b.startMinutes,
         durationMinutes: b.durationMinutes,
         attendee: b.guestEmail,
+        paymentNote:
+          b.paymentStatus === 'paid' && (b.paymentAmount || 0) > 0
+            ? `Paid ${b.paymentCurrency || 'INR'} ${b.paymentAmount}`
+            : '',
         rawEvent: null,
       }));
 
@@ -203,8 +244,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   const handleSaveBookingProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedLogo = bpPortalLogoUrl.trim();
+    const trimmedAccent = bpPortalAccentColor.trim();
+    if (hasProFeatures && trimmedLogo && !isValidOptionalHttpsUrl(trimmedLogo)) {
+      onNotify('error', 'Clinic portal logo URL must start with https://');
+      return;
+    }
+    if (hasProFeatures && trimmedAccent && !isValidOptionalHexColor(trimmedAccent)) {
+      onNotify('error', 'Portal accent color must be a #RRGGBB hex value.');
+      return;
+    }
     setSavingBp(true);
     try {
+      const portalBrandName = hasProFeatures ? bpPortalBrandName.trim() : '';
+      const portalLogoUrl = hasProFeatures ? trimmedLogo : '';
+      const portalAccentColor = hasProFeatures ? trimmedAccent : '';
+      const hidePlatformBranding = hasProFeatures ? bpHideBranding : false;
+
       const savedSlug = await saveBookingProfile(profile.uid, {
         slug: bpSlug,
         displayName: profile.displayName,
@@ -216,9 +272,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         endHour: bpEndHour,
         workingDays: bpWorkingDays,
         isActive: bpActive,
+        depositEnabled: hasProFeatures ? bpDepositEnabled : false,
+        depositAmount: hasProFeatures && bpDepositEnabled ? Math.max(0, Math.round(bpDepositAmount)) : 0,
+        depositCurrency: bpDepositCurrency,
+        portalBrandName,
+        portalLogoUrl,
+        portalAccentColor,
+        hidePlatformBranding,
+      });
+      await syncPublicShareBranding(profile.uid, {
+        portalBrandName,
+        portalLogoUrl,
+        portalAccentColor,
+        hidePlatformBranding,
       });
       setBpSlug(savedSlug);
-      onNotify('success', 'Saved public booking link settings.');
+      onNotify('success', 'Saved public booking link & clinic portal settings.');
       setShowBookingModal(false);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to save booking page settings.');
@@ -384,6 +453,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           {item.attendee}
                         </div>
                       )}
+                      {item.paymentNote && (
+                        <div className="text-[10px] font-mono tabular-nums font-semibold text-emerald-700 mt-1">
+                          {item.paymentNote}
+                        </div>
+                      )}
                     </button>
                   ))
                 )}
@@ -528,10 +602,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
       {showBookingModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/25 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg shadow-xl">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-xl">
+            <div className="sticky top-0 bg-white px-5 py-3.5 border-b border-slate-200 flex items-center justify-between z-10">
               <h3 className="font-display text-base font-semibold text-slate-900">
-                Public Booking Link Settings
+                Public Booking Link &amp; Clinic Portal
               </h3>
               <button
                 type="button"
@@ -663,6 +737,143 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 />
                 <span>Public booking link is active and accepting guest slots</span>
               </label>
+
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900">Paid Booking Deposit</span>
+                  {!hasProFeatures && (
+                    <span className="text-[11px] font-medium text-slate-500">Pro / Team Plan</span>
+                  )}
+                </div>
+                {!hasProFeatures ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    Upgrade to Pro or Team under Plans &amp; Billing to collect Razorpay (INR), Stripe, or PayPal consultation deposits before slot confirmation.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bpDepositEnabled}
+                        onChange={(e) => setBpDepositEnabled(e.target.checked)}
+                        className="accent-[#211D70]"
+                      />
+                      <span>Require upfront deposit before confirming booking slot</span>
+                    </label>
+                    {bpDepositEnabled && (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Deposit Amount
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000000}
+                            value={bpDepositAmount}
+                            onChange={(e) => setBpDepositAmount(Number(e.target.value))}
+                            className="w-full px-3 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Currency
+                          </label>
+                          <select
+                            value={bpDepositCurrency}
+                            onChange={(e) =>
+                              setBpDepositCurrency(e.target.value === 'USD' ? 'USD' : 'INR')
+                            }
+                            className="w-full px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                          >
+                            <option value="INR">INR (₹)</option>
+                            <option value="USD">USD ($)</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900">White-Label Clinic Portal</span>
+                  {!hasProFeatures && (
+                    <span className="text-[11px] font-medium text-slate-500">Pro / Team Plan</span>
+                  )}
+                </div>
+                {!hasProFeatures ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    Upgrade to Pro or Team to customize clinic brand name, HTTPS logo, accent hex color, and hide Sunmedx branding on your booking and shared Drive pages.
+                  </p>
+                ) : (
+                  <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Clinic Brand Name
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={LIMITS.NAME_MAX}
+                          value={bpPortalBrandName}
+                          onChange={(e) => setBpPortalBrandName(e.target.value)}
+                          placeholder="Northside Heart Clinic"
+                          className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Portal Accent Color (#RRGGBB)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={
+                              isValidOptionalHexColor(bpPortalAccentColor) && bpPortalAccentColor
+                                ? bpPortalAccentColor
+                                : '#211D70'
+                            }
+                            onChange={(e) => setBpPortalAccentColor(e.target.value)}
+                            className="h-8 w-10 rounded border border-slate-200 bg-white cursor-pointer"
+                          />
+                          <input
+                            type="text"
+                            maxLength={7}
+                            value={bpPortalAccentColor}
+                            onChange={(e) => setBpPortalAccentColor(e.target.value)}
+                            placeholder="#211D70"
+                            className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Clinic Logo URL (https://...)
+                      </label>
+                      <input
+                        type="url"
+                        maxLength={LIMITS.URL_MAX}
+                        value={bpPortalLogoUrl}
+                        onChange={(e) => setBpPortalLogoUrl(e.target.value)}
+                        placeholder="https://example.com/clinic-logo.png"
+                        className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bpHideBranding}
+                        onChange={(e) => setBpHideBranding(e.target.checked)}
+                        className="accent-[#211D70]"
+                      />
+                      <span>Hide Sunmedx platform branding on /book and /share pages</span>
+                    </label>
+                  </div>
+                )}
+              </div>
 
               <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
                 <button

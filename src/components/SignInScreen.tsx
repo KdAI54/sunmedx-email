@@ -13,9 +13,9 @@ import {
 } from 'firebase/auth';
 import { ArrowRight, Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import { PLAN_CATALOG } from '../lib/plans';
-import { submitDomainEnquiryDoc } from '../lib/workspaceService';
-import type { PlanTier } from '../types/workspace';
+import { formatPlanPrice, PLAN_CATALOG } from '../lib/plans';
+import { DEFAULT_GATEWAY_CATALOG, fetchGatewayCatalog, submitDomainEnquiryDoc } from '../lib/workspaceService';
+import type { BillingCurrency, GatewayCatalog, PlanTier } from '../types/workspace';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SunmedxLogo } from './SunmedxLogo';
@@ -126,6 +126,19 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   const [pendingNewPassword, setPendingNewPassword] = useState('');
   const [updatingPendingPw, setUpdatingPendingPw] = useState(false);
   const [enquiryOpen, setEnquiryOpen] = useState(false);
+  const [pricingCatalog, setPricingCatalog] = useState<GatewayCatalog>(DEFAULT_GATEWAY_CATALOG);
+  const [pricingCurrency, setPricingCurrency] = useState<BillingCurrency>('INR');
+
+  useEffect(() => {
+    fetchGatewayCatalog()
+      .then((cat) => {
+        setPricingCatalog(cat);
+        setPricingCurrency(cat.defaultCurrency || 'INR');
+      })
+      .catch(() => {
+        // Fallback to defaults
+      });
+  }, []);
 
   const generateStrongPassword = () => {
     const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -993,14 +1006,30 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       {landingTab === 'pricing' && (
         <main className="flex-1 bg-slate-50 py-12 lg:py-16">
           <div className="max-w-6xl mx-auto px-6 space-y-12">
-            <div className="max-w-2xl space-y-3">
-              <div className="text-xs font-semibold text-[#211D70]">Subscription Plans</div>
-              <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
-                Simple Monthly Pricing for Personal Mailboxes and Clinics
-              </h1>
-              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                Start free on <span className="font-mono font-medium text-slate-800">@mail.sunmedx.sbs</span> or request a Pro or Team plan for custom domains, multiple isolated mailboxes, and expanded Cloud Drive capacity.
-              </p>
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-3">
+                <div className="text-xs font-semibold text-[#211D70]">Subscription Plans</div>
+                <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
+                  Simple Monthly Pricing for Personal Mailboxes and Clinics
+                </h1>
+                <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                  Start free on <span className="font-mono font-medium text-slate-800">@mail.sunmedx.sbs</span> or upgrade via Razorpay (INR), Stripe, or PayPal (USD) for custom domains, Gemini AI Mail Copilot, paid booking deposits, and white-label portals.
+                </p>
+              </div>
+              <div className="inline-flex items-center p-1 bg-slate-200/80 rounded-lg text-xs">
+                {(['INR', 'USD'] as const).map((curr) => (
+                  <button
+                    key={curr}
+                    type="button"
+                    onClick={() => setPricingCurrency(curr)}
+                    className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                      pricingCurrency === curr ? 'bg-white text-[#211D70] shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    {curr === 'INR' ? 'INR (₹ India)' : 'USD ($ Global)'}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* 3 Plan Cards from PLAN_CATALOG */}
@@ -1027,7 +1056,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
 
                       <div className="flex items-baseline gap-1.5 pb-4 border-b border-slate-100">
                         <span className="font-display text-3xl font-bold text-slate-900 tabular-nums">
-                          {plan.priceDisplay}
+                          {formatPlanPrice(plan.id, pricingCurrency, pricingCatalog)}
                         </span>
                         <span className="text-xs text-slate-500">{plan.billingCadence}</span>
                       </div>
@@ -1070,10 +1099,13 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
 
             {/* Structured Comparison Matrix */}
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-200">
+              <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-base font-bold text-slate-900">
                   Plan Quotas &amp; Technical Limits
                 </h2>
+                <span className="text-xs text-slate-500">
+                  Accepted Gateways: Razorpay (INR) · Stripe &amp; PayPal (International)
+                </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -1123,20 +1155,20 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                       </td>
                     </tr>
                     <tr>
-                      <td className="py-3 px-6 text-slate-700">Monthly Price (INR)</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">₹0</td>
+                      <td className="py-3 px-6 text-slate-700">Monthly Price ({pricingCurrency})</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">Free</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#211D70]">
-                        ₹499
+                        {formatPlanPrice('pro', pricingCurrency, pricingCatalog)}
                       </td>
-                      <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-900">₹1,499</td>
+                      <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-900">
+                        {formatPlanPrice('team', pricingCurrency, pricingCatalog)}
+                      </td>
                     </tr>
                     <tr>
-                      <td className="py-3 px-6 text-slate-700">Outbound Relay &amp; Provisioning</td>
-                      <td className="py-3 px-4 text-right text-slate-600">Self-serve shared domain</td>
-                      <td className="py-3 px-4 text-right font-medium text-[#211D70]">
-                        Manual DNS review + Razorpay
-                      </td>
-                      <td className="py-3 px-6 text-right text-slate-700">Multi-seat onboarding SLA</td>
+                      <td className="py-3 px-6 text-slate-700">Gemini AI Copilot, Paid Deposits &amp; Clinic Portals</td>
+                      <td className="py-3 px-4 text-right text-slate-500">Upgradeable</td>
+                      <td className="py-3 px-4 text-right font-medium text-[#211D70]">Included</td>
+                      <td className="py-3 px-6 text-right text-slate-700">Included + SLA</td>
                     </tr>
                   </tbody>
                 </table>

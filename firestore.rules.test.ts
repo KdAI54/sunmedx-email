@@ -119,4 +119,23 @@ export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
     auth: null,
     expectedResult: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Gateway Catalog Unauthorized Mutation',
+    collectionPath: '/gatewayCatalog/default',
+    operation: 'update',
+    auth: { uid: 'userA', emailVerified: true },
+    payload: { stripeEnabled: true, proMonthlyUsd: 1 },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Paid Booking Deposit Bypass',
+    collectionPath: '/bookingProfiles/dr-chen/bookings/b2',
+    operation: 'create',
+    auth: null,
+    payload: { ownerUid: 'userA', slug: 'dr-chen', guestName: 'Eve', guestEmail: 'eve@example.com', paymentStatus: 'pending' },
+    expectedResult: 'PERMISSION_DENIED',
+  },
 ];
+

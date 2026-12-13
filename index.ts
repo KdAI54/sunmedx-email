@@ -1,4 +1,5 @@
 import { DurableObject, type DurableObjectNamespace, type DurableObjectState } from 'cloudflare:workers';
+import { GoogleGenAI, Type } from '@google/genai';
 import PostalMime from 'postal-mime';
 
 interface AssetFetcher {
@@ -55,6 +56,12 @@ export interface BillingRecord {
   razorpayCustomerId: string;
   razorpaySubscriptionId: string;
   razorpayPaymentId: string;
+  gatewayProvider?: 'none' | 'razorpay' | 'stripe' | 'paypal' | 'admin';
+  billingCurrency?: 'INR' | 'USD';
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  paypalSubscriptionId?: string;
+  paypalOrderId?: string;
   maxMailboxes: number;
   maxCustomDomains: number;
   maxDriveBytes: number;
@@ -87,6 +94,17 @@ export interface Env {
   RAZORPAY_WEBHOOK_SECRET?: string;
   RAZORPAY_PRO_PLAN_ID?: string;
   RAZORPAY_TEAM_PLAN_ID?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRO_PRICE_ID?: string;
+  STRIPE_TEAM_PRICE_ID?: string;
+  PAYPAL_CLIENT_ID?: string;
+  PAYPAL_CLIENT_SECRET?: string;
+  PAYPAL_WEBHOOK_ID?: string;
+  PAYPAL_MODE?: string;
+  PAYPAL_PRO_PLAN_ID?: string;
+  PAYPAL_TEAM_PLAN_ID?: string;
+  GEMINI_API_KEY?: string;
   APP_URL?: string;
   VITE_FIREBASE_API_KEY?: string;
   VITE_FIREBASE_AUTH_DOMAIN?: string;
@@ -252,11 +270,158 @@ async function verifyFirebaseAuth(
 
 const BOOTSTRAP_ADMINS = ['gml87518@gmail.com', 'krishnadigitalai@gmail.com'];
 
-const PLAN_LIMITS: Record<'starter' | 'pro' | 'team', { maxMailboxes: number; maxCustomDomains: number; maxDriveBytes: number; pricePaise: number; label: string }> = {
-  starter: { maxMailboxes: 1, maxCustomDomains: 0, maxDriveBytes: 500 * 1024 * 1024, pricePaise: 0, label: 'Starter' },
-  pro: { maxMailboxes: 5, maxCustomDomains: 1, maxDriveBytes: 10 * 1024 * 1024 * 1024, pricePaise: 49900, label: 'Pro Monthly' },
-  team: { maxMailboxes: 25, maxCustomDomains: 5, maxDriveBytes: 50 * 1024 * 1024 * 1024, pricePaise: 149900, label: 'Team / Clinic Monthly' },
+const PLAN_LIMITS: Record<
+  'starter' | 'pro' | 'team',
+  {
+    maxMailboxes: number;
+    maxCustomDomains: number;
+    maxDriveBytes: number;
+    pricePaise: number;
+    priceUsdCents: number;
+    label: string;
+  }
+> = {
+  starter: {
+    maxMailboxes: 1,
+    maxCustomDomains: 0,
+    maxDriveBytes: 500 * 1024 * 1024,
+    pricePaise: 0,
+    priceUsdCents: 0,
+    label: 'Starter',
+  },
+  pro: {
+    maxMailboxes: 5,
+    maxCustomDomains: 1,
+    maxDriveBytes: 10 * 1024 * 1024 * 1024,
+    pricePaise: 49900,
+    priceUsdCents: 900,
+    label: 'Pro Monthly',
+  },
+  team: {
+    maxMailboxes: 25,
+    maxCustomDomains: 5,
+    maxDriveBytes: 50 * 1024 * 1024 * 1024,
+    pricePaise: 149900,
+    priceUsdCents: 2400,
+    label: 'Team / Clinic Monthly',
+  },
 };
+
+function sanitizeWorkerEmailHtml(rawHtml: unknown): string {
+  if (typeof rawHtml !== 'string') return '';
+  return rawHtml
+    .replace(/<(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|style|iframe|object|embed|form|input|button|meta|link|base)[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+    .replace(/\son[a-z]+\s*=\s*[^\s>]+/gi, '')
+    .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|data:|vbscript:)[\s\S]*?\2/gi, '$1="#"')
+    .trim()
+    .slice(0, 100000);
+}
+
+function getWorkerPayPalBase(env: Env): string {
+  return (env.PAYPAL_MODE || 'sandbox').trim().toLowerCase() === 'live'
+    ? 'https://api-m.paypal.com'
+    : 'https://api-m.sandbox.paypal.com';
+}
+
+async function getWorkerPayPalToken(
+  env: Env
+): Promise<{ ok: true; token: string; apiBase: string } | { ok: false; error: string }> {
+  const clientId = env.PAYPAL_CLIENT_ID?.trim() || '';
+  const clientSecret = env.PAYPAL_CLIENT_SECRET?.trim() || '';
+  if (!clientId || !clientSecret) {
+    return { ok: false, error: 'PayPal credentials are not configured.' };
+  }
+  const apiBase = getWorkerPayPalBase(env);
+  const basic = btoa(`${clientId}:${clientSecret}`);
+  const res = await fetch(`${apiBase}/v1/oauth2/token`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${basic}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'grant_type=client_credentials',
+  });
+  const payload = (await res.json().catch(() => ({}))) as { access_token?: string; error_description?: string };
+  if (!res.ok || !payload.access_token) {
+    return { ok: false, error: payload.error_description || 'PayPal authentication failed.' };
+  }
+  return { ok: true, token: payload.access_token, apiBase };
+}
+
+interface WorkerFirestoreFields {
+  [key: string]: {
+    stringValue?: string;
+    booleanValue?: boolean;
+    integerValue?: string;
+    doubleValue?: number;
+  };
+}
+
+async function fetchWorkerPublicDoc(env: Env, collectionPath: string, docId: string): Promise<WorkerFirestoreFields | null> {
+  const projectId = (env.VITE_FIREBASE_PROJECT_ID || env.FIREBASE_PROJECT_ID || '').trim();
+  const dbId = (env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() || '(default)';
+  if (!projectId) return null;
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/${collectionPath}/${encodeURIComponent(docId)}`
+    );
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { fields?: WorkerFirestoreFields };
+    return payload.fields || null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWorkerSubscriptionTier(
+  env: Env,
+  authCheck: { uid: string; rawToken: string }
+): Promise<{ planTier: 'starter' | 'pro' | 'team'; billingStatus: string } | null> {
+  const projectId = (env.VITE_FIREBASE_PROJECT_ID || env.FIREBASE_PROJECT_ID || '').trim();
+  const dbId = (env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)').trim() || '(default)';
+  if (!projectId) return null;
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/subscriptions/${encodeURIComponent(authCheck.uid)}`,
+      { headers: { Authorization: `Bearer ${authCheck.rawToken}` } }
+    );
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { fields?: WorkerFirestoreFields };
+    const tier = payload.fields?.planTier?.stringValue;
+    const status = payload.fields?.billingStatus?.stringValue || 'free';
+    if (tier === 'pro' || tier === 'team' || tier === 'starter') {
+      return { planTier: tier, billingStatus: status };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveWorkerCatalogPricing(env: Env) {
+  const fields = await fetchWorkerPublicDoc(env, 'gatewayCatalog', 'default');
+  const readNum = (key: string, fallback: number): number => {
+    const f = fields?.[key];
+    if (!f) return fallback;
+    if (typeof f.integerValue === 'string') return Number(f.integerValue) || fallback;
+    if (typeof f.doubleValue === 'number') return f.doubleValue || fallback;
+    return fallback;
+  };
+  return {
+    proMonthlyInr: readNum('proMonthlyInr', 499),
+    teamMonthlyInr: readNum('teamMonthlyInr', 1499),
+    proMonthlyUsd: readNum('proMonthlyUsd', 9),
+    teamMonthlyUsd: readNum('teamMonthlyUsd', 24),
+    razorpayProPlanId: fields?.razorpayProPlanId?.stringValue?.trim() || '',
+    razorpayTeamPlanId: fields?.razorpayTeamPlanId?.stringValue?.trim() || '',
+    stripeProPriceId: fields?.stripeProPriceId?.stringValue?.trim() || '',
+    stripeTeamPriceId: fields?.stripeTeamPriceId?.stringValue?.trim() || '',
+    paypalProPlanId: fields?.paypalProPlanId?.stringValue?.trim() || '',
+    paypalTeamPlanId: fields?.paypalTeamPlanId?.stringValue?.trim() || '',
+  };
+}
 
 function normalizeEmailAddress(raw: string): string {
   const cleaned = raw.trim();
@@ -398,6 +563,12 @@ export class InboundInboxDO extends DurableObject<Env> {
           razorpay_subscription_id TEXT NOT NULL DEFAULT '',
           razorpay_payment_id TEXT NOT NULL DEFAULT '',
           razorpay_customer_id TEXT NOT NULL DEFAULT '',
+          gateway_provider TEXT NOT NULL DEFAULT 'none',
+          billing_currency TEXT NOT NULL DEFAULT 'INR',
+          stripe_customer_id TEXT NOT NULL DEFAULT '',
+          stripe_subscription_id TEXT NOT NULL DEFAULT '',
+          paypal_subscription_id TEXT NOT NULL DEFAULT '',
+          paypal_order_id TEXT NOT NULL DEFAULT '',
           max_mailboxes INTEGER NOT NULL DEFAULT 1,
           max_custom_domains INTEGER NOT NULL DEFAULT 0,
           max_drive_bytes INTEGER NOT NULL DEFAULT 524288000,
@@ -419,6 +590,21 @@ export class InboundInboxDO extends DurableObject<Env> {
           paid_at TEXT NOT NULL
         );
       `);
+      const upgradeCols = [
+        `ALTER TABLE billing_ledger ADD COLUMN gateway_provider TEXT NOT NULL DEFAULT 'none'`,
+        `ALTER TABLE billing_ledger ADD COLUMN billing_currency TEXT NOT NULL DEFAULT 'INR'`,
+        `ALTER TABLE billing_ledger ADD COLUMN stripe_customer_id TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE billing_ledger ADD COLUMN stripe_subscription_id TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE billing_ledger ADD COLUMN paypal_subscription_id TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE billing_ledger ADD COLUMN paypal_order_id TEXT NOT NULL DEFAULT ''`,
+      ];
+      for (const stmt of upgradeCols) {
+        try {
+          this.ctx.storage.sql.exec(stmt);
+        } catch {
+          // Column already exists on upgraded DO SQLite tables
+        }
+      }
     });
   }
 
@@ -535,14 +721,22 @@ export class InboundInboxDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT OR REPLACE INTO billing_ledger (
         uid, plan_tier, billing_status, razorpay_subscription_id, razorpay_payment_id,
-        razorpay_customer_id, max_mailboxes, max_custom_domains, max_drive_bytes, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        razorpay_customer_id, gateway_provider, billing_currency, stripe_customer_id,
+        stripe_subscription_id, paypal_subscription_id, paypal_order_id,
+        max_mailboxes, max_custom_domains, max_drive_bytes, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       record.uid,
       record.planTier,
       record.billingStatus,
       record.razorpaySubscriptionId,
       record.razorpayPaymentId,
       record.razorpayCustomerId,
+      record.gatewayProvider || 'none',
+      record.billingCurrency || 'INR',
+      record.stripeCustomerId || '',
+      record.stripeSubscriptionId || '',
+      record.paypalSubscriptionId || '',
+      record.paypalOrderId || '',
       record.maxMailboxes,
       record.maxCustomDomains,
       record.maxDriveBytes,
@@ -563,6 +757,12 @@ export class InboundInboxDO extends DurableObject<Env> {
       razorpaySubscriptionId: String(r.razorpay_subscription_id || ''),
       razorpayPaymentId: String(r.razorpay_payment_id || ''),
       razorpayCustomerId: String(r.razorpay_customer_id || ''),
+      gatewayProvider: (String(r.gateway_provider || 'none') as BillingRecord['gatewayProvider']),
+      billingCurrency: (String(r.billing_currency || 'INR') as BillingRecord['billingCurrency']),
+      stripeCustomerId: String(r.stripe_customer_id || ''),
+      stripeSubscriptionId: String(r.stripe_subscription_id || ''),
+      paypalSubscriptionId: String(r.paypal_subscription_id || ''),
+      paypalOrderId: String(r.paypal_order_id || ''),
       maxMailboxes: Number(r.max_mailboxes || 1),
       maxCustomDomains: Number(r.max_custom_domains || 0),
       maxDriveBytes: Number(r.max_drive_bytes || 524288000),
@@ -681,6 +881,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
     const to = normalizeEmailAddress(sanitizeStr(body.to, 254));
     const subject = sanitizeStr(body.subject, 240);
     const text = sanitizeStr(body.text, 50000);
+    const html = sanitizeWorkerEmailHtml(body.html);
 
     if (!['auto', 'resend', 'brevo', 'cloudflare'].includes(requestedProvider)) {
       return Response.json({ ok: false, error: 'Unsupported mail provider selection.' }, { status: 400 });
@@ -754,6 +955,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to: [to],
           subject,
           text,
+          ...(html ? { html } : {}),
           ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
         }),
       });
@@ -806,6 +1008,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to: [{ email: to }],
           subject,
           textContent: text || ' ',
+          ...(html ? { htmlContent: html } : {}),
           ...(brevoAttachments.length > 0 ? { attachment: brevoAttachments } : {}),
         }),
       });
@@ -856,7 +1059,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to,
           from: fromName ? { email: effectiveFromEmail, name: fromName } : effectiveFromEmail,
           subject,
-          html: `<div style="font-family: sans-serif; line-height: 1.5; color: #1e293b;">${escapedHtml}</div>`,
+          html: html || `<div style="font-family: sans-serif; line-height: 1.5; color: #1e293b;">${escapedHtml}</div>`,
           text: fullText,
           ...(cfAttachments.length > 0 ? { attachments: cfAttachments } : {}),
         });
@@ -1321,6 +1524,9 @@ export default {
         inboundWebhookConfigured: isAdmin ? Boolean(env.INBOUND_DO || env.INBOUND_WEBHOOK_SECRET?.trim()) : false,
         brevoWebhookConfigured: isAdmin ? Boolean(env.BREVO_WEBHOOK_SECRET?.trim()) : false,
         razorpayConfigured: Boolean(env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim()),
+        stripeConfigured: Boolean(env.STRIPE_SECRET_KEY?.trim()),
+        paypalConfigured: Boolean(env.PAYPAL_CLIENT_ID?.trim() && env.PAYPAL_CLIENT_SECRET?.trim()),
+        geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
         appUrl: isAdmin ? env.APP_URL || '' : '',
       });
     }
@@ -1330,14 +1536,22 @@ export default {
       if (!authCheck.ok) {
         return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
       }
-      const razorpayConfigured = Boolean(
-        env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim()
-      );
+      const razorpayConfigured = Boolean(env.RAZORPAY_KEY_ID?.trim() && env.RAZORPAY_KEY_SECRET?.trim());
+      const stripeConfigured = Boolean(env.STRIPE_SECRET_KEY?.trim());
+      const paypalConfigured = Boolean(env.PAYPAL_CLIENT_ID?.trim() && env.PAYPAL_CLIENT_SECRET?.trim());
+      const anyLive = razorpayConfigured || stripeConfigured || paypalConfigured;
       return Response.json({
         razorpayConfigured,
         proPlanConfigured: Boolean(env.RAZORPAY_PRO_PLAN_ID?.trim()),
         teamPlanConfigured: Boolean(env.RAZORPAY_TEAM_PLAN_ID?.trim()),
-        mode: razorpayConfigured ? 'live' : 'sandbox',
+        stripeConfigured,
+        stripeProConfigured: Boolean(env.STRIPE_PRO_PRICE_ID?.trim()),
+        stripeTeamConfigured: Boolean(env.STRIPE_TEAM_PRICE_ID?.trim()),
+        paypalConfigured,
+        paypalProConfigured: Boolean(env.PAYPAL_PRO_PLAN_ID?.trim()),
+        paypalTeamConfigured: Boolean(env.PAYPAL_TEAM_PLAN_ID?.trim()),
+        paypalMode: (env.PAYPAL_MODE || 'sandbox').trim().toLowerCase() === 'live' ? 'live' : 'sandbox',
+        mode: anyLive ? 'live' : 'sandbox',
       });
     }
 
@@ -1352,6 +1566,263 @@ export default {
       const registry = getRegistryStub(env);
       const billing = registry ? await registry.getBilling(authCheck.uid) : null;
       return Response.json({ ok: true, billing });
+    }
+
+    if (url.pathname === '/api/billing/create-checkout' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const gatewayRaw = sanitizeStr(body.gateway || 'razorpay', 16).toLowerCase();
+      const gateway = ['razorpay', 'stripe', 'paypal'].includes(gatewayRaw)
+        ? (gatewayRaw as 'razorpay' | 'stripe' | 'paypal')
+        : 'razorpay';
+      const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+      const currencyRaw = sanitizeStr(body.currency || (gateway === 'razorpay' ? 'INR' : 'USD'), 8).toUpperCase();
+      const currency: 'INR' | 'USD' = currencyRaw === 'INR' ? 'INR' : 'USD';
+      if (planTier !== 'pro' && planTier !== 'team') {
+        return Response.json({ ok: false, error: 'Select Pro or Team plan to subscribe.' }, { status: 400 });
+      }
+
+      const catalog = await resolveWorkerCatalogPricing(env);
+      const appUrl = (env.APP_URL || url.origin).replace(/\/+$/, '');
+      const inrMajor = planTier === 'team' ? catalog.teamMonthlyInr : catalog.proMonthlyInr;
+      const usdMajor = planTier === 'team' ? catalog.teamMonthlyUsd : catalog.proMonthlyUsd;
+
+      if (gateway === 'razorpay') {
+        const basicAuth = getRazorpayBasicAuth(env);
+        if (!basicAuth) {
+          return Response.json({
+            ok: true,
+            mode: 'sandbox',
+            gateway: 'razorpay',
+            detail: 'Razorpay credentials are not configured yet. Submit a Domain Enquiry or contact Super Admin.',
+          });
+        }
+        const planId =
+          planTier === 'team'
+            ? env.RAZORPAY_TEAM_PLAN_ID?.trim() || catalog.razorpayTeamPlanId
+            : env.RAZORPAY_PRO_PLAN_ID?.trim() || catalog.razorpayProPlanId;
+
+        try {
+          if (planId) {
+            const rzpRes = await fetch('https://api.razorpay.com/v1/subscriptions', {
+              method: 'POST',
+              headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                plan_id: planId,
+                total_count: 120,
+                customer_notify: 1,
+                notes: { uid: authCheck.uid, email: authCheck.email, planTier },
+              }),
+            });
+            const payload = (await rzpRes.json().catch(() => ({}))) as {
+              id?: string;
+              short_url?: string;
+              error?: { description?: string };
+            };
+            if (!rzpRes.ok || !payload.id) {
+              return Response.json({ ok: false, error: payload.error?.description || 'Razorpay subscription failed.' }, { status: 502 });
+            }
+            return Response.json({
+              ok: true,
+              mode: 'live',
+              gateway: 'razorpay',
+              kind: 'subscription',
+              subscriptionId: payload.id,
+              shortUrl: payload.short_url || '',
+              checkoutUrl: payload.short_url || '',
+              keyId: env.RAZORPAY_KEY_ID?.trim() || '',
+            });
+          }
+
+          const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+            method: 'POST',
+            headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              amount: Math.round(inrMajor * 100),
+              currency: 'INR',
+              accept_partial: false,
+              description: `Sunmedx Email — ${PLAN_LIMITS[planTier].label}`,
+              customer: { email: authCheck.email || undefined },
+              notify: { sms: false, email: true },
+              callback_url: `${appUrl}/`,
+              callback_method: 'get',
+              notes: { uid: authCheck.uid, email: authCheck.email, planTier, source: 'workspace_upgrade' },
+            }),
+          });
+          const payload = (await rzpRes.json().catch(() => ({}))) as {
+            id?: string;
+            short_url?: string;
+            error?: { description?: string };
+          };
+          if (!rzpRes.ok || !payload.id) {
+            return Response.json({ ok: false, error: payload.error?.description || 'Razorpay payment link failed.' }, { status: 502 });
+          }
+          return Response.json({
+            ok: true,
+            mode: 'live',
+            gateway: 'razorpay',
+            kind: 'payment_link',
+            paymentLinkId: payload.id,
+            shortUrl: payload.short_url || '',
+            checkoutUrl: payload.short_url || '',
+          });
+        } catch (err) {
+          return Response.json({ ok: false, error: err instanceof Error ? err.message : 'Razorpay API error.' }, { status: 502 });
+        }
+      }
+
+      if (gateway === 'stripe') {
+        const stripeKey = env.STRIPE_SECRET_KEY?.trim() || '';
+        if (!stripeKey) {
+          return Response.json({
+            ok: true,
+            mode: 'sandbox',
+            gateway: 'stripe',
+            detail: 'Stripe secret key is not configured yet. Ask your administrator to set STRIPE_SECRET_KEY.',
+          });
+        }
+        const stripePriceId =
+          planTier === 'team'
+            ? env.STRIPE_TEAM_PRICE_ID?.trim() || catalog.stripeTeamPriceId
+            : env.STRIPE_PRO_PRICE_ID?.trim() || catalog.stripeProPriceId;
+
+        const params = new URLSearchParams();
+        params.set('success_url', `${appUrl}/?gateway=stripe&planTier=${planTier}&currency=${currency}&stripe_session_id={CHECKOUT_SESSION_ID}`);
+        params.set('cancel_url', `${appUrl}/?billing=cancelled`);
+        params.set('client_reference_id', authCheck.uid);
+        if (authCheck.email) params.set('customer_email', authCheck.email);
+        params.set('metadata[uid]', authCheck.uid);
+        params.set('metadata[planTier]', planTier);
+        params.set('metadata[currency]', currency);
+
+        if (stripePriceId) {
+          params.set('mode', 'subscription');
+          params.set('line_items[0][price]', stripePriceId);
+          params.set('line_items[0][quantity]', '1');
+          params.set('subscription_data[metadata][uid]', authCheck.uid);
+          params.set('subscription_data[metadata][planTier]', planTier);
+        } else {
+          const unitAmount = currency === 'INR' ? Math.round(inrMajor * 100) : Math.round(usdMajor * 100);
+          params.set('mode', 'payment');
+          params.set('line_items[0][price_data][currency]', currency.toLowerCase());
+          params.set('line_items[0][price_data][unit_amount]', String(unitAmount));
+          params.set('line_items[0][price_data][product_data][name]', `Sunmedx Email — ${PLAN_LIMITS[planTier].label}`);
+          params.set('line_items[0][quantity]', '1');
+        }
+
+        try {
+          const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${stripeKey}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: params.toString(),
+          });
+          const payload = (await stripeRes.json().catch(() => ({}))) as {
+            id?: string;
+            url?: string;
+            error?: { message?: string };
+          };
+          if (!stripeRes.ok || !payload.id || !payload.url) {
+            return Response.json({ ok: false, error: payload.error?.message || 'Stripe checkout failed.' }, { status: 502 });
+          }
+          return Response.json({
+            ok: true,
+            mode: 'live',
+            gateway: 'stripe',
+            kind: 'checkout_session',
+            sessionId: payload.id,
+            shortUrl: payload.url,
+            checkoutUrl: payload.url,
+          });
+        } catch (err) {
+          return Response.json({ ok: false, error: err instanceof Error ? err.message : 'Stripe API error.' }, { status: 502 });
+        }
+      }
+
+      const ppAuth = await getWorkerPayPalToken(env);
+      if (!ppAuth.ok) {
+        return Response.json({
+          ok: true,
+          mode: 'sandbox',
+          gateway: 'paypal',
+          detail: 'PayPal credentials are not configured yet. Ask your administrator to set PAYPAL_CLIENT_ID & PAYPAL_CLIENT_SECRET.',
+        });
+      }
+      const ppPlanId =
+        planTier === 'team'
+          ? env.PAYPAL_TEAM_PLAN_ID?.trim() || catalog.paypalTeamPlanId
+          : env.PAYPAL_PRO_PLAN_ID?.trim() || catalog.paypalProPlanId;
+
+      try {
+        if (ppPlanId) {
+          const ppRes = await fetch(`${ppAuth.apiBase}/v1/billing/subscriptions`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${ppAuth.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              plan_id: ppPlanId,
+              custom_id: `${authCheck.uid}|${planTier}`,
+              subscriber: authCheck.email ? { email_address: authCheck.email } : undefined,
+              application_context: {
+                brand_name: 'Sunmedx Email',
+                user_action: 'SUBSCRIBE_NOW',
+                return_url: `${appUrl}/?gateway=paypal&planTier=${planTier}&currency=USD`,
+                cancel_url: `${appUrl}/?billing=cancelled`,
+              },
+            }),
+          });
+          const payload = (await ppRes.json().catch(() => ({}))) as {
+            id?: string;
+            links?: Array<{ rel?: string; href?: string }>;
+            message?: string;
+          };
+          const approveLink = payload.links?.find((l) => l.rel === 'approve')?.href || '';
+          if (!ppRes.ok || !payload.id || !approveLink) {
+            return Response.json({ ok: false, error: payload.message || 'PayPal subscription failed.' }, { status: 502 });
+          }
+          return Response.json({ ok: true, mode: 'live', gateway: 'paypal', kind: 'subscription', subscriptionId: payload.id, shortUrl: approveLink });
+        }
+
+        const orderRes = await fetch(`${ppAuth.apiBase}/v2/checkout/orders`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ppAuth.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            intent: 'CAPTURE',
+            purchase_units: [
+              {
+                custom_id: `${authCheck.uid}|${planTier}`,
+                description: `Sunmedx Email — ${PLAN_LIMITS[planTier].label}`,
+                amount: { currency_code: 'USD', value: usdMajor.toFixed(2) },
+              },
+            ],
+            application_context: {
+              brand_name: 'Sunmedx Email',
+              user_action: 'PAY_NOW',
+              return_url: `${appUrl}/?gateway=paypal&planTier=${planTier}&currency=USD`,
+              cancel_url: `${appUrl}/?billing=cancelled`,
+            },
+          }),
+        });
+        const orderPayload = (await orderRes.json().catch(() => ({}))) as {
+          id?: string;
+          links?: Array<{ rel?: string; href?: string }>;
+          message?: string;
+        };
+        const approveLink = orderPayload.links?.find((l) => l.rel === 'approve')?.href || '';
+        if (!orderRes.ok || !orderPayload.id || !approveLink) {
+          return Response.json({ ok: false, error: orderPayload.message || 'PayPal order failed.' }, { status: 502 });
+        }
+        return Response.json({ ok: true, mode: 'live', gateway: 'paypal', kind: 'order', orderId: orderPayload.id, shortUrl: approveLink });
+      } catch (err) {
+        return Response.json({ ok: false, error: err instanceof Error ? err.message : 'PayPal API error.' }, { status: 502 });
+      }
     }
 
     if (url.pathname === '/api/billing/create-subscription' && request.method === 'POST') {
@@ -1377,8 +1848,11 @@ export default {
         });
       }
 
+      const catalog = await resolveWorkerCatalogPricing(env);
       const planId =
-        planTier === 'team' ? env.RAZORPAY_TEAM_PLAN_ID?.trim() : env.RAZORPAY_PRO_PLAN_ID?.trim();
+        planTier === 'team'
+          ? env.RAZORPAY_TEAM_PLAN_ID?.trim() || catalog.razorpayTeamPlanId
+          : env.RAZORPAY_PRO_PLAN_ID?.trim() || catalog.razorpayProPlanId;
       const appUrl = (env.APP_URL || url.origin).replace(/\/+$/, '');
 
       try {
@@ -1424,7 +1898,7 @@ export default {
           });
         }
 
-        // Fallback to Razorpay Payment Link when Plan IDs are omitted
+        const inrMajor = planTier === 'team' ? catalog.teamMonthlyInr : catalog.proMonthlyInr;
         const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
           method: 'POST',
           headers: {
@@ -1432,7 +1906,7 @@ export default {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            amount: PLAN_LIMITS[planTier].pricePaise,
+            amount: Math.round(inrMajor * 100),
             currency: 'INR',
             accept_partial: false,
             description: `Sunmedx Email — ${PLAN_LIMITS[planTier].label}`,
@@ -1513,6 +1987,9 @@ export default {
         });
       }
 
+      const catalog = await resolveWorkerCatalogPricing(env);
+      const inrMajor = planTier === 'team' ? catalog.teamMonthlyInr : catalog.proMonthlyInr;
+
       try {
         const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
           method: 'POST',
@@ -1521,7 +1998,7 @@ export default {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            amount: PLAN_LIMITS[planTier].pricePaise,
+            amount: Math.round(inrMajor * 100),
             currency: 'INR',
             accept_partial: false,
             description: `Sunmedx Custom Domain (${requestedDomain}) — ${PLAN_LIMITS[planTier].label}`,
@@ -1574,9 +2051,147 @@ export default {
       if (!authCheck.emailVerified) {
         return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
       }
-      const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      const planTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+      const gateway = sanitizeStr(body.gateway || 'razorpay', 16).toLowerCase();
+      const requestedTier = sanitizeStr(body.planTier, 16) as 'pro' | 'team';
+      if (requestedTier !== 'pro' && requestedTier !== 'team') {
+        return Response.json({ ok: false, error: 'Invalid planTier.' }, { status: 400 });
+      }
+
+      const registry = getRegistryStub(env);
+
+      if (gateway === 'stripe') {
+        const stripeKey = env.STRIPE_SECRET_KEY?.trim() || '';
+        const sessionId = sanitizeStr(body.sessionId || body.stripe_session_id, 160);
+        if (!stripeKey || !sessionId) {
+          return Response.json({ ok: false, error: 'Missing Stripe session ID or server key.' }, { status: 400 });
+        }
+        try {
+          const sRes = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+            headers: { Authorization: `Bearer ${stripeKey}` },
+          });
+          const session = (await sRes.json().catch(() => ({}))) as {
+            id?: string;
+            status?: string;
+            payment_status?: string;
+            client_reference_id?: string;
+            customer?: string;
+            subscription?: string;
+            currency?: string;
+            metadata?: Record<string, string>;
+            error?: { message?: string };
+          };
+          if (!sRes.ok || !session.id) {
+            return Response.json({ ok: false, error: session.error?.message || 'Unable to verify Stripe session.' }, { status: 502 });
+          }
+          const ownerRef = session.metadata?.uid || session.client_reference_id || '';
+          if (ownerRef && ownerRef !== authCheck.uid) {
+            return Response.json({ ok: false, error: 'Stripe session does not belong to current user.' }, { status: 403 });
+          }
+          if (session.payment_status !== 'paid' && session.status !== 'complete') {
+            return Response.json({ ok: false, error: 'Stripe payment has not settled yet.' }, { status: 402 });
+          }
+          const verifiedTier = session.metadata?.planTier === 'team' ? 'team' : session.metadata?.planTier === 'pro' ? 'pro' : requestedTier;
+          const limits = PLAN_LIMITS[verifiedTier];
+          const currency = (session.currency || session.metadata?.currency || 'USD').toUpperCase() === 'INR' ? 'INR' : 'USD';
+          const record: BillingRecord = {
+            uid: authCheck.uid,
+            planTier: verifiedTier,
+            billingStatus: 'active',
+            razorpayCustomerId: '',
+            razorpaySubscriptionId: '',
+            razorpayPaymentId: '',
+            gatewayProvider: 'stripe',
+            billingCurrency: currency,
+            stripeCustomerId: sanitizeStr(session.customer || '', 120),
+            stripeSubscriptionId: sanitizeStr(session.subscription || session.id, 120),
+            maxMailboxes: limits.maxMailboxes,
+            maxCustomDomains: limits.maxCustomDomains,
+            maxDriveBytes: limits.maxDriveBytes,
+            updatedAt: new Date().toISOString(),
+          };
+          if (registry) await registry.upsertBilling(record);
+          return Response.json({ ok: true, billing: record });
+        } catch (err) {
+          return Response.json({ ok: false, error: err instanceof Error ? err.message : 'Stripe verification failed.' }, { status: 502 });
+        }
+      }
+
+      if (gateway === 'paypal') {
+        const ppAuth = await getWorkerPayPalToken(env);
+        if (!ppAuth.ok) {
+          return Response.json({ ok: false, error: ppAuth.error }, { status: 503 });
+        }
+        const subscriptionId = sanitizeStr(body.paypal_subscription_id || body.subscriptionId || body.subscription_id, 160);
+        const orderId = sanitizeStr(body.paypal_order_id || body.orderId || body.token, 160);
+        if (!subscriptionId && !orderId) {
+          return Response.json({ ok: false, error: 'Missing PayPal order or subscription ID.' }, { status: 400 });
+        }
+        try {
+          let verifiedTier: 'pro' | 'team' = requestedTier;
+          if (subscriptionId) {
+            const subRes = await fetch(`${ppAuth.apiBase}/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+              headers: { Authorization: `Bearer ${ppAuth.token}` },
+            });
+            const sub = (await subRes.json().catch(() => ({}))) as { status?: string; custom_id?: string; message?: string };
+            if (!subRes.ok || !['ACTIVE', 'APPROVED'].includes((sub.status || '').toUpperCase())) {
+              return Response.json({ ok: false, error: sub.message || 'PayPal subscription is not active.' }, { status: 402 });
+            }
+            const [ownerRef, metaTier] = (sub.custom_id || '').split('|');
+            if (ownerRef && ownerRef !== authCheck.uid) {
+              return Response.json({ ok: false, error: 'PayPal subscription belongs to another account.' }, { status: 403 });
+            }
+            if (metaTier === 'team' || metaTier === 'pro') verifiedTier = metaTier;
+          } else if (orderId) {
+            const capRes = await fetch(`${ppAuth.apiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${ppAuth.token}`, 'Content-Type': 'application/json' },
+            });
+            let orderData = (await capRes.json().catch(() => ({}))) as {
+              status?: string;
+              purchase_units?: Array<{ custom_id?: string }>;
+              message?: string;
+            };
+            if (!capRes.ok) {
+              const getRes = await fetch(`${ppAuth.apiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+                headers: { Authorization: `Bearer ${ppAuth.token}` },
+              });
+              orderData = (await getRes.json().catch(() => ({}))) as typeof orderData;
+            }
+            if ((orderData.status || '').toUpperCase() !== 'COMPLETED') {
+              return Response.json({ ok: false, error: orderData.message || 'PayPal order is not completed.' }, { status: 402 });
+            }
+            const [ownerRef, metaTier] = (orderData.purchase_units?.[0]?.custom_id || '').split('|');
+            if (ownerRef && ownerRef !== authCheck.uid) {
+              return Response.json({ ok: false, error: 'PayPal order belongs to another account.' }, { status: 403 });
+            }
+            if (metaTier === 'team' || metaTier === 'pro') verifiedTier = metaTier;
+          }
+          const limits = PLAN_LIMITS[verifiedTier];
+          const record: BillingRecord = {
+            uid: authCheck.uid,
+            planTier: verifiedTier,
+            billingStatus: 'active',
+            razorpayCustomerId: '',
+            razorpaySubscriptionId: '',
+            razorpayPaymentId: '',
+            gatewayProvider: 'paypal',
+            billingCurrency: 'USD',
+            paypalSubscriptionId: subscriptionId,
+            paypalOrderId: orderId,
+            maxMailboxes: limits.maxMailboxes,
+            maxCustomDomains: limits.maxCustomDomains,
+            maxDriveBytes: limits.maxDriveBytes,
+            updatedAt: new Date().toISOString(),
+          };
+          if (registry) await registry.upsertBilling(record);
+          return Response.json({ ok: true, billing: record });
+        } catch (err) {
+          return Response.json({ ok: false, error: err instanceof Error ? err.message : 'PayPal verification failed.' }, { status: 502 });
+        }
+      }
+
+      const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
       const razorpayPaymentId = sanitizeStr(body.razorpay_payment_id, 120);
       const razorpaySubscriptionId = sanitizeStr(body.razorpay_subscription_id, 120);
       const paymentLinkId = sanitizeStr(body.razorpay_payment_link_id, 120);
@@ -1584,9 +2199,6 @@ export default {
       const paymentLinkStatus = sanitizeStr(body.razorpay_payment_link_status, 40);
       const razorpaySignature = sanitizeStr(body.razorpay_signature, 200);
 
-      if (planTier !== 'pro' && planTier !== 'team') {
-        return Response.json({ ok: false, error: 'Invalid planTier.' }, { status: 400 });
-      }
       if (!keySecret || !razorpayPaymentId || !razorpaySignature) {
         return Response.json(
           { ok: false, error: 'Missing Razorpay verification fields or server secret.' },
@@ -1602,24 +2214,279 @@ export default {
         return Response.json({ ok: false, error: 'Invalid Razorpay signature.' }, { status: 403 });
       }
 
-      const limits = PLAN_LIMITS[planTier];
+      const limits = PLAN_LIMITS[requestedTier];
       const record: BillingRecord = {
         uid: authCheck.uid,
-        planTier,
+        planTier: requestedTier,
         billingStatus: 'active',
         razorpayCustomerId: '',
         razorpaySubscriptionId: razorpaySubscriptionId || paymentLinkId,
         razorpayPaymentId,
+        gatewayProvider: 'razorpay',
+        billingCurrency: 'INR',
         maxMailboxes: limits.maxMailboxes,
         maxCustomDomains: limits.maxCustomDomains,
         maxDriveBytes: limits.maxDriveBytes,
         updatedAt: new Date().toISOString(),
       };
-      const registry = getRegistryStub(env);
       if (registry) {
         await registry.upsertBilling(record);
       }
       return Response.json({ ok: true, billing: record });
+    }
+
+    if (url.pathname === '/api/bookings/create-checkout' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const slug = sanitizeStr(body.slug, 64).toLowerCase();
+      const gatewayRaw = sanitizeStr(body.gateway || 'razorpay', 16).toLowerCase();
+      const gateway = ['razorpay', 'stripe', 'paypal'].includes(gatewayRaw)
+        ? (gatewayRaw as 'razorpay' | 'stripe' | 'paypal')
+        : 'razorpay';
+      const guestName = sanitizeStr(body.guestName, 100);
+      const guestEmail = normalizeEmailAddress(sanitizeStr(body.guestEmail, 254));
+      if (!slug || !guestName || !EMAIL_RE.test(guestEmail)) {
+        return Response.json({ ok: false, error: 'Valid booking slug, guest name, and email are required.' }, { status: 400 });
+      }
+
+      const profileFields = await fetchWorkerPublicDoc(env, 'bookingProfiles', slug);
+      const depositEnabled = Boolean(profileFields?.depositEnabled?.booleanValue);
+      const isActive = profileFields ? Boolean(profileFields.isActive?.booleanValue) : true;
+      const rawAmount =
+        typeof profileFields?.depositAmount?.doubleValue === 'number'
+          ? profileFields.depositAmount.doubleValue
+          : typeof profileFields?.depositAmount?.integerValue === 'string'
+          ? Number(profileFields.depositAmount.integerValue)
+          : 0;
+      const depositAmount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : 0;
+      const depositCurrency: 'INR' | 'USD' = profileFields?.depositCurrency?.stringValue === 'USD' ? 'USD' : 'INR';
+      const clinicTitle = profileFields?.portalBrandName?.stringValue || profileFields?.title?.stringValue || 'Clinic Consultation';
+
+      if (!isActive || !depositEnabled || depositAmount <= 0) {
+        return Response.json({ ok: false, error: 'Paid deposit is not enabled on this booking link.' }, { status: 400 });
+      }
+
+      const appUrl = (env.APP_URL || url.origin).replace(/\/+$/, '');
+
+      if (gateway === 'razorpay') {
+        const basicAuth = getRazorpayBasicAuth(env);
+        if (!basicAuth) {
+          return Response.json({
+            ok: true,
+            mode: 'sandbox',
+            gateway: 'razorpay',
+            amount: depositAmount,
+            currency: depositCurrency,
+            paymentReference: `sandbox_rzp_${crypto.randomUUID().slice(0, 12)}`,
+            detail: 'Razorpay keys not configured yet; confirmed via Sandbox deposit preview.',
+          });
+        }
+        const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+          method: 'POST',
+          headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: Math.round(depositAmount * 100),
+            currency: depositCurrency,
+            accept_partial: false,
+            description: `${clinicTitle} — Appointment Deposit`,
+            customer: { name: guestName, email: guestEmail },
+            callback_url: `${appUrl}/book/${encodeURIComponent(slug)}?deposit_gateway=razorpay`,
+            callback_method: 'get',
+            notes: { slug, guestEmail, source: 'booking_deposit' },
+          }),
+        });
+        const payload = (await rzpRes.json().catch(() => ({}))) as { id?: string; short_url?: string; error?: { description?: string } };
+        if (!rzpRes.ok || !payload.id) {
+          return Response.json({ ok: false, error: payload.error?.description || 'Razorpay booking deposit failed.' }, { status: 502 });
+        }
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          gateway: 'razorpay',
+          amount: depositAmount,
+          currency: depositCurrency,
+          paymentLinkId: payload.id,
+          shortUrl: payload.short_url || '',
+          checkoutUrl: payload.short_url || '',
+        });
+      }
+
+      if (gateway === 'stripe') {
+        const stripeKey = env.STRIPE_SECRET_KEY?.trim() || '';
+        if (!stripeKey) {
+          return Response.json({
+            ok: true,
+            mode: 'sandbox',
+            gateway: 'stripe',
+            amount: depositAmount,
+            currency: depositCurrency,
+            paymentReference: `sandbox_str_${crypto.randomUUID().slice(0, 12)}`,
+            detail: 'Stripe key not configured yet; confirmed via Sandbox deposit preview.',
+          });
+        }
+        const params = new URLSearchParams();
+        params.set('mode', 'payment');
+        params.set('success_url', `${appUrl}/book/${encodeURIComponent(slug)}?deposit_gateway=stripe&stripe_session_id={CHECKOUT_SESSION_ID}`);
+        params.set('cancel_url', `${appUrl}/book/${encodeURIComponent(slug)}`);
+        params.set('customer_email', guestEmail);
+        params.set('metadata[slug]', slug);
+        params.set('line_items[0][price_data][currency]', depositCurrency.toLowerCase());
+        params.set('line_items[0][price_data][unit_amount]', String(Math.round(depositAmount * 100)));
+        params.set('line_items[0][price_data][product_data][name]', `${clinicTitle} — Appointment Deposit`);
+        params.set('line_items[0][quantity]', '1');
+        const sRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${stripeKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        });
+        const payload = (await sRes.json().catch(() => ({}))) as { id?: string; url?: string; error?: { message?: string } };
+        if (!sRes.ok || !payload.id || !payload.url) {
+          return Response.json({ ok: false, error: payload.error?.message || 'Stripe deposit checkout failed.' }, { status: 502 });
+        }
+        return Response.json({
+          ok: true,
+          mode: 'live',
+          gateway: 'stripe',
+          amount: depositAmount,
+          currency: depositCurrency,
+          sessionId: payload.id,
+          shortUrl: payload.url,
+          checkoutUrl: payload.url,
+        });
+      }
+
+      const ppAuth = await getWorkerPayPalToken(env);
+      if (!ppAuth.ok) {
+        return Response.json({
+          ok: true,
+          mode: 'sandbox',
+          gateway: 'paypal',
+          amount: depositAmount,
+          currency: depositCurrency,
+          paymentReference: `sandbox_pp_${crypto.randomUUID().slice(0, 12)}`,
+          detail: 'PayPal credentials not configured yet; confirmed via Sandbox deposit preview.',
+        });
+      }
+      const orderCurrency = depositCurrency === 'INR' ? 'USD' : depositCurrency;
+      const orderAmount = depositCurrency === 'INR' ? Math.max(1, Math.round(depositAmount / 80)) : depositAmount;
+      const ppRes = await fetch(`${ppAuth.apiBase}/v2/checkout/orders`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ppAuth.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          intent: 'CAPTURE',
+          purchase_units: [
+            {
+              custom_id: `booking:${slug}`,
+              description: `${clinicTitle} — Appointment Deposit`,
+              amount: { currency_code: orderCurrency, value: orderAmount.toFixed(2) },
+            },
+          ],
+          application_context: {
+            user_action: 'PAY_NOW',
+            return_url: `${appUrl}/book/${encodeURIComponent(slug)}?deposit_gateway=paypal`,
+            cancel_url: `${appUrl}/book/${encodeURIComponent(slug)}`,
+          },
+        }),
+      });
+      const orderPayload = (await ppRes.json().catch(() => ({}))) as {
+        id?: string;
+        links?: Array<{ rel?: string; href?: string }>;
+        message?: string;
+      };
+      const approveLink = orderPayload.links?.find((l) => l.rel === 'approve')?.href || '';
+      if (!ppRes.ok || !orderPayload.id || !approveLink) {
+        return Response.json({ ok: false, error: orderPayload.message || 'PayPal deposit order failed.' }, { status: 502 });
+      }
+      return Response.json({
+        ok: true,
+        mode: 'live',
+        gateway: 'paypal',
+        amount: orderAmount,
+        currency: orderCurrency,
+        orderId: orderPayload.id,
+        shortUrl: approveLink,
+        checkoutUrl: approveLink,
+      });
+    }
+
+    if (url.pathname === '/api/bookings/confirm-payment' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const slug = sanitizeStr(body.slug, 64).toLowerCase();
+      const gateway = sanitizeStr(body.gateway, 16).toLowerCase();
+      if (!slug) {
+        return Response.json({ ok: false, error: 'Booking slug is required.' }, { status: 400 });
+      }
+
+      if (gateway === 'stripe') {
+        const stripeKey = env.STRIPE_SECRET_KEY?.trim() || '';
+        const sessionId = sanitizeStr(body.sessionId || body.stripe_session_id, 160);
+        if (!stripeKey || !sessionId) {
+          return Response.json({ ok: false, error: 'Missing Stripe session ID.' }, { status: 400 });
+        }
+        const sRes = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+          headers: { Authorization: `Bearer ${stripeKey}` },
+        });
+        const session = (await sRes.json().catch(() => ({}))) as {
+          id?: string;
+          payment_status?: string;
+          status?: string;
+          amount_total?: number;
+          currency?: string;
+        };
+        if (!sRes.ok || (session.payment_status !== 'paid' && session.status !== 'complete')) {
+          return Response.json({ ok: false, error: 'Stripe deposit is not paid yet.' }, { status: 402 });
+        }
+        const depositAmt = (session.amount_total || 0) / 100;
+        const depositCur = (session.currency || 'USD').toUpperCase() === 'INR' ? 'INR' : 'USD';
+        return Response.json({
+          ok: true,
+          verified: true,
+          gateway: 'stripe',
+          paymentGateway: 'stripe',
+          amount: depositAmt,
+          paymentAmount: depositAmt,
+          currency: depositCur,
+          paymentCurrency: depositCur,
+          paymentReference: session.id || sessionId,
+        });
+      }
+
+      if (gateway === 'paypal') {
+        const ppAuth = await getWorkerPayPalToken(env);
+        const orderId = sanitizeStr(body.paypal_order_id || body.orderId || body.token, 160);
+        if (!ppAuth.ok || !orderId) {
+          return Response.json({ ok: false, error: 'Missing PayPal order ID or credentials.' }, { status: 400 });
+        }
+        const capRes = await fetch(`${ppAuth.apiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ppAuth.token}`, 'Content-Type': 'application/json' },
+        });
+        let orderData = (await capRes.json().catch(() => ({}))) as { id?: string; status?: string };
+        if (!capRes.ok) {
+          const getRes = await fetch(`${ppAuth.apiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+            headers: { Authorization: `Bearer ${ppAuth.token}` },
+          });
+          orderData = (await getRes.json().catch(() => ({}))) as typeof orderData;
+        }
+        if ((orderData.status || '').toUpperCase() !== 'COMPLETED') {
+          return Response.json({ ok: false, error: 'PayPal deposit order is not completed.' }, { status: 402 });
+        }
+        return Response.json({ ok: true, verified: true, gateway: 'paypal', paymentGateway: 'paypal', paymentReference: orderData.id || orderId });
+      }
+
+      const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
+      const paymentId = sanitizeStr(body.razorpay_payment_id, 120);
+      const linkId = sanitizeStr(body.razorpay_payment_link_id, 120);
+      const refId = sanitizeStr(body.razorpay_payment_link_reference_id, 120);
+      const status = sanitizeStr(body.razorpay_payment_link_status, 40);
+      const sig = sanitizeStr(body.razorpay_signature, 200);
+      if (!keySecret || !paymentId || !linkId || !sig) {
+        return Response.json({ ok: false, error: 'Missing Razorpay deposit verification parameters.' }, { status: 400 });
+      }
+      const expectedSig = await computeHmacSha256Hex(`${linkId}|${refId}|${status}|${paymentId}`, keySecret);
+      if (!timingSafeEqualStr(expectedSig.toLowerCase(), sig.toLowerCase())) {
+        return Response.json({ ok: false, error: 'Invalid Razorpay deposit signature.' }, { status: 403 });
+      }
+      return Response.json({ ok: true, verified: true, gateway: 'razorpay', paymentGateway: 'razorpay', paymentReference: paymentId });
     }
 
     if (url.pathname === '/api/admin/enquiries/register-claim' && request.method === 'POST') {
@@ -1748,6 +2615,8 @@ export default {
             razorpayCustomerId: sanitizeStr(subEntity?.customer_id || '', 120),
             razorpaySubscriptionId: sanitizeStr(subEntity?.id || plinkEntity?.id || '', 120),
             razorpayPaymentId: sanitizeStr(payEntity?.id || '', 120),
+            gatewayProvider: 'razorpay',
+            billingCurrency: 'INR',
             maxMailboxes: limits.maxMailboxes,
             maxCustomDomains: limits.maxCustomDomains,
             maxDriveBytes: limits.maxDriveBytes,
@@ -1762,6 +2631,8 @@ export default {
             razorpayCustomerId: sanitizeStr(subEntity?.customer_id || '', 120),
             razorpaySubscriptionId: sanitizeStr(subEntity?.id || '', 120),
             razorpayPaymentId: sanitizeStr(payEntity?.id || '', 120),
+            gatewayProvider: 'razorpay',
+            billingCurrency: 'INR',
             maxMailboxes: starter.maxMailboxes,
             maxCustomDomains: starter.maxCustomDomains,
             maxDriveBytes: starter.maxDriveBytes,
@@ -1782,6 +2653,176 @@ export default {
       }
 
       return Response.json({ status: 'ok' });
+    }
+
+    if (url.pathname === '/api/webhooks/stripe' && request.method === 'POST') {
+      const webhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim() || '';
+      const sigHeader = request.headers.get('Stripe-Signature')?.trim() || '';
+      if (!webhookSecret || !sigHeader) {
+        return Response.json({ ok: false, error: 'Missing Stripe webhook secret or signature.' }, { status: 400 });
+      }
+      const parts = Object.fromEntries(
+        sigHeader.split(',').map((kv) => {
+          const [k, v] = kv.split('=');
+          return [k?.trim() || '', v?.trim() || ''];
+        })
+      );
+      const timestamp = parts.t || '';
+      const v1 = parts.v1 || '';
+      const tsNum = Number(timestamp);
+      if (!timestamp || !v1 || !Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+        return Response.json({ ok: false, error: 'Invalid or expired Stripe signature timestamp.' }, { status: 400 });
+      }
+      const rawBody = await request.text();
+      const expectedSig = await computeHmacSha256Hex(`${timestamp}.${rawBody}`, webhookSecret);
+      if (!timingSafeEqualStr(expectedSig.toLowerCase(), v1.toLowerCase())) {
+        return Response.json({ ok: false, error: 'Invalid Stripe signature.' }, { status: 400 });
+      }
+      const evt = JSON.parse(rawBody || '{}') as {
+        type?: string;
+        data?: {
+          object?: {
+            id?: string;
+            customer?: string;
+            subscription?: string;
+            client_reference_id?: string;
+            currency?: string;
+            metadata?: Record<string, string>;
+          };
+        };
+      };
+      const obj = evt.data?.object;
+      const targetUid = sanitizeStr(obj?.metadata?.uid || obj?.client_reference_id || '', 128);
+      const tierRaw = sanitizeStr(obj?.metadata?.planTier || 'pro', 16);
+      const planTier = tierRaw === 'team' ? 'team' : 'pro';
+      const currency = (obj?.currency || obj?.metadata?.currency || 'USD').toUpperCase() === 'INR' ? 'INR' : 'USD';
+      const registry = getRegistryStub(env);
+
+      if (registry && targetUid && (evt.type === 'checkout.session.completed' || evt.type === 'invoice.paid')) {
+        const limits = PLAN_LIMITS[planTier];
+        await registry.upsertBilling({
+          uid: targetUid,
+          planTier,
+          billingStatus: 'active',
+          razorpayCustomerId: '',
+          razorpaySubscriptionId: '',
+          razorpayPaymentId: '',
+          gatewayProvider: 'stripe',
+          billingCurrency: currency,
+          stripeCustomerId: sanitizeStr(obj?.customer || '', 120),
+          stripeSubscriptionId: sanitizeStr(obj?.subscription || obj?.id || '', 120),
+          maxMailboxes: limits.maxMailboxes,
+          maxCustomDomains: limits.maxCustomDomains,
+          maxDriveBytes: limits.maxDriveBytes,
+          updatedAt: new Date().toISOString(),
+        });
+      } else if (registry && targetUid && (evt.type === 'customer.subscription.deleted' || evt.type === 'invoice.payment_failed')) {
+        const starter = PLAN_LIMITS.starter;
+        await registry.upsertBilling({
+          uid: targetUid,
+          planTier: 'starter',
+          billingStatus: evt.type === 'invoice.payment_failed' ? 'past_due' : 'cancelled',
+          razorpayCustomerId: '',
+          razorpaySubscriptionId: '',
+          razorpayPaymentId: '',
+          gatewayProvider: 'stripe',
+          billingCurrency: currency,
+          stripeCustomerId: sanitizeStr(obj?.customer || '', 120),
+          stripeSubscriptionId: sanitizeStr(obj?.subscription || obj?.id || '', 120),
+          maxMailboxes: starter.maxMailboxes,
+          maxCustomDomains: starter.maxCustomDomains,
+          maxDriveBytes: starter.maxDriveBytes,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return Response.json({ received: true });
+    }
+
+    if (url.pathname === '/api/webhooks/paypal' && request.method === 'POST') {
+      const webhookId = env.PAYPAL_WEBHOOK_ID?.trim() || '';
+      if (!webhookId) {
+        return Response.json({ ok: false, error: 'PayPal webhook ID is not configured.' }, { status: 503 });
+      }
+      const ppAuth = await getWorkerPayPalToken(env);
+      if (!ppAuth.ok) {
+        return Response.json({ ok: false, error: ppAuth.error }, { status: 503 });
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const verifyRes = await fetch(`${ppAuth.apiBase}/v1/notifications/verify-webhook-signature`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ppAuth.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transmission_id: request.headers.get('paypal-transmission-id') || '',
+          transmission_time: request.headers.get('paypal-transmission-time') || '',
+          cert_url: request.headers.get('paypal-cert-url') || '',
+          auth_algo: request.headers.get('paypal-auth-algo') || '',
+          transmission_sig: request.headers.get('paypal-transmission-sig') || '',
+          webhook_id: webhookId,
+          webhook_event: body,
+        }),
+      });
+      const verifyPayload = (await verifyRes.json().catch(() => ({}))) as { verification_status?: string };
+      if (!verifyRes.ok || verifyPayload.verification_status !== 'SUCCESS') {
+        return Response.json({ ok: false, error: 'Invalid PayPal webhook signature.' }, { status: 400 });
+      }
+      const eventType = sanitizeStr(body.event_type, 80);
+      const resource = (body.resource || {}) as {
+        id?: string;
+        custom_id?: string;
+        purchase_units?: Array<{ custom_id?: string }>;
+      };
+      const customRaw = sanitizeStr(resource.custom_id || resource.purchase_units?.[0]?.custom_id || '', 160);
+      const [targetUid, tierRaw] = customRaw.split('|');
+      const planTier = tierRaw === 'team' ? 'team' : 'pro';
+      const registry = getRegistryStub(env);
+
+      if (
+        registry &&
+        targetUid &&
+        (eventType === 'BILLING.SUBSCRIPTION.ACTIVATED' ||
+          eventType === 'PAYMENT.SALE.COMPLETED' ||
+          eventType === 'CHECKOUT.ORDER.COMPLETED')
+      ) {
+        const limits = PLAN_LIMITS[planTier];
+        await registry.upsertBilling({
+          uid: targetUid,
+          planTier,
+          billingStatus: 'active',
+          razorpayCustomerId: '',
+          razorpaySubscriptionId: '',
+          razorpayPaymentId: '',
+          gatewayProvider: 'paypal',
+          billingCurrency: 'USD',
+          paypalSubscriptionId: eventType.startsWith('BILLING.SUBSCRIPTION') ? sanitizeStr(resource.id || '', 120) : '',
+          paypalOrderId: eventType.startsWith('CHECKOUT.ORDER') ? sanitizeStr(resource.id || '', 120) : '',
+          maxMailboxes: limits.maxMailboxes,
+          maxCustomDomains: limits.maxCustomDomains,
+          maxDriveBytes: limits.maxDriveBytes,
+          updatedAt: new Date().toISOString(),
+        });
+      } else if (
+        registry &&
+        targetUid &&
+        (eventType === 'BILLING.SUBSCRIPTION.CANCELLED' || eventType === 'BILLING.SUBSCRIPTION.SUSPENDED')
+      ) {
+        const starter = PLAN_LIMITS.starter;
+        await registry.upsertBilling({
+          uid: targetUid,
+          planTier: 'starter',
+          billingStatus: eventType === 'BILLING.SUBSCRIPTION.SUSPENDED' ? 'past_due' : 'cancelled',
+          razorpayCustomerId: '',
+          razorpaySubscriptionId: '',
+          razorpayPaymentId: '',
+          gatewayProvider: 'paypal',
+          billingCurrency: 'USD',
+          paypalSubscriptionId: sanitizeStr(resource.id || '', 120),
+          maxMailboxes: starter.maxMailboxes,
+          maxCustomDomains: starter.maxCustomDomains,
+          maxDriveBytes: starter.maxDriveBytes,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return Response.json({ ok: true });
     }
 
     if (url.pathname === '/api/mailbox/sync-route' && request.method === 'POST') {
@@ -1826,6 +2867,166 @@ export default {
 
     if (url.pathname === '/api/mail/send' && request.method === 'POST') {
       return handleMailSend(request, env);
+    }
+
+    if (url.pathname === '/api/ai/mail-assist' && request.method === 'POST') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified email address required.' }, { status: 403 });
+      }
+
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      const registry = getRegistryStub(env);
+      const doBilling = registry ? await registry.getBilling(authCheck.uid) : null;
+      const fsSub = await fetchWorkerSubscriptionTier(env, authCheck);
+      const hasPaidPlan =
+        isAdmin ||
+        (doBilling && (doBilling.planTier === 'pro' || doBilling.planTier === 'team') && doBilling.billingStatus === 'active') ||
+        (fsSub && (fsSub.planTier === 'pro' || fsSub.planTier === 'team') && fsSub.billingStatus === 'active');
+
+      if (!hasPaidPlan) {
+        return Response.json(
+          {
+            ok: false,
+            upgradeRequired: true,
+            error: 'AI Mail Copilot (Smart Summaries, Reply Drafts & Priority Triage) is available on Pro and Team plans.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const geminiKey = env.GEMINI_API_KEY?.trim() || '';
+      if (!geminiKey) {
+        return Response.json(
+          {
+            ok: false,
+            error: 'GEMINI_API_KEY is not configured on the server. Add it in Settings -> Secrets to enable AI Mail Copilot.',
+          },
+          { status: 503 }
+        );
+      }
+
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const mode = sanitizeStr(body.task || body.mode, 24) as 'summarize' | 'draft_reply' | 'triage';
+      const tone = sanitizeStr(body.tone || 'concise', 24) as 'concise' | 'clinical' | 'warm';
+      const subject = sanitizeStr(body.subject, 240);
+      const fromName = sanitizeStr(body.fromName, 100);
+      const fromEmail = sanitizeStr(body.fromEmail, 254);
+      const bodyText = sanitizeStr(body.bodyText, 15000);
+
+      if (!['summarize', 'draft_reply', 'triage'].includes(mode)) {
+        return Response.json({ ok: false, error: 'Unsupported AI mode.' }, { status: 400 });
+      }
+      if (!subject && !bodyText) {
+        return Response.json({ ok: false, error: 'Email subject or body is required.' }, { status: 400 });
+      }
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey: geminiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const emailContext = `From: ${fromName || 'Sender'} <${fromEmail || 'unknown'}>\nSubject: ${subject}\n\n${bodyText}`;
+
+        if (mode === 'summarize') {
+          const result = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: emailContext,
+            config: {
+              systemInstruction:
+                'You are a concise medical & workspace inbox assistant. Summarize the email in 2 crisp sentences plus key action items. Do not invent facts.',
+            },
+          });
+          const summary = (result.text || '').trim().slice(0, 1000);
+          if (!summary) {
+            return Response.json({ ok: false, error: 'Gemini returned an empty summary.' }, { status: 502 });
+          }
+          return Response.json({ ok: true, mode, summary });
+        }
+
+        if (mode === 'triage') {
+          const result = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: emailContext,
+            config: {
+              systemInstruction:
+                'Classify this healthcare/clinic workspace email. Output priority (high|normal|low), category (clinical|billing|scheduling|general), and a 1-sentence summary.',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  priority: { type: Type.STRING, enum: ['high', 'normal', 'low'] },
+                  category: { type: Type.STRING, enum: ['clinical', 'billing', 'scheduling', 'general'] },
+                  summary: { type: Type.STRING },
+                },
+                required: ['priority', 'category', 'summary'],
+              },
+            },
+          });
+          const parsed = JSON.parse((result.text || '{}').trim()) as {
+            priority?: string;
+            category?: string;
+            summary?: string;
+          };
+          const priority = ['high', 'normal', 'low'].includes(parsed.priority || '') ? parsed.priority : 'normal';
+          const category = ['clinical', 'billing', 'scheduling', 'general'].includes(parsed.category || '')
+            ? parsed.category
+            : 'general';
+          return Response.json({
+            ok: true,
+            mode,
+            priority,
+            category,
+            summary: sanitizeStr(parsed.summary || '', 1000),
+          });
+        }
+
+        const toneGuide =
+          tone === 'clinical'
+            ? 'professional, precise clinical coordinator tone'
+            : tone === 'warm'
+            ? 'warm, empathetic patient-care tone'
+            : 'concise, clear executive tone';
+        const result = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: emailContext,
+          config: {
+            systemInstruction: `Draft a helpful email reply in a ${toneGuide}. Return JSON with subject (Re: ...), replyText (plain text), and replyHtml (clean semantic <p> and <ul> tags only, no <html> or <body> wrapper).`,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                subject: { type: Type.STRING },
+                replyText: { type: Type.STRING },
+                replyHtml: { type: Type.STRING },
+              },
+              required: ['subject', 'replyText', 'replyHtml'],
+            },
+          },
+        });
+        const parsed = JSON.parse((result.text || '{}').trim()) as {
+          subject?: string;
+          replyText?: string;
+          replyHtml?: string;
+        };
+        const replySubject = sanitizeStr(parsed.subject || `Re: ${subject}`, 240);
+        return Response.json({
+          ok: true,
+          mode,
+          subject: replySubject,
+          replySubject,
+          replyText: sanitizeStr(parsed.replyText || '', 50000),
+          replyHtml: sanitizeWorkerEmailHtml(parsed.replyHtml || ''),
+        });
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: err instanceof Error ? err.message : 'Gemini AI Mail Copilot request failed.' },
+          { status: 502 }
+        );
+      }
     }
 
     if (url.pathname === '/api/mail/cloudflare-test' && request.method === 'GET') {

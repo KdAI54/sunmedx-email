@@ -49,7 +49,8 @@ service cloud.firestore {
       return data.keys().hasAll([
         'uid', 'email', 'displayName', 'activeDomain', 'senderLocalPart', 'timezone', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
-        'uid', 'email', 'displayName', 'activeDomain', 'senderLocalPart', 'timezone', 'createdAt', 'updatedAt'
+        'uid', 'email', 'displayName', 'activeDomain', 'senderLocalPart', 'timezone',
+        'themeMode', 'density', 'customLabels', 'signatureHtml', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
       data.uid == request.auth.uid &&
@@ -60,6 +61,10 @@ service cloud.firestore {
       data.senderLocalPart is string && data.senderLocalPart.size() >= 1 && data.senderLocalPart.size() <= 64 &&
       data.senderLocalPart.matches('^[a-zA-Z0-9._-]+$') &&
       data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+      (!('themeMode' in data) || (data.themeMode is string && data.themeMode in ['light', 'paper', 'midnight'])) &&
+      (!('density' in data) || (data.density is string && data.density in ['comfortable', 'compact'])) &&
+      (!('customLabels' in data) || (data.customLabels is list && data.customLabels.size() <= 12 && (data.customLabels.size() == 0 || (data.customLabels[0] is string && data.customLabels[0].size() <= 64)))) &&
+      (!('signatureHtml' in data) || (data.signatureHtml is string && data.signatureHtml.size() <= 4000)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -108,7 +113,8 @@ service cloud.firestore {
         'attachmentNames', 'attachmentDriveIds', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerUid', 'folder', 'threadId', 'fromEmail', 'fromName', 'toEmail',
-        'subject', 'snippet', 'bodyText', 'isRead', 'isStarred', 'deliveryStatus',
+        'subject', 'snippet', 'bodyText', 'bodyHtml', 'labels', 'snoozedUntil',
+        'aiSummary', 'aiPriority', 'aiCategory', 'isRead', 'isStarred', 'deliveryStatus',
         'attachmentNames', 'attachmentDriveIds', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerUid) &&
@@ -122,6 +128,12 @@ service cloud.firestore {
       data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
       data.snippet is string && data.snippet.size() <= 300 &&
       data.bodyText is string && data.bodyText.size() <= 50000 &&
+      (!('bodyHtml' in data) || (data.bodyHtml is string && data.bodyHtml.size() <= 100000)) &&
+      (!('labels' in data) || (data.labels is list && data.labels.size() <= 8 && (data.labels.size() == 0 || (data.labels[0] is string && data.labels[0].size() <= 64)))) &&
+      (!('snoozedUntil' in data) || (data.snoozedUntil is string && data.snoozedUntil.size() <= 64)) &&
+      (!('aiSummary' in data) || (data.aiSummary is string && data.aiSummary.size() <= 1000)) &&
+      (!('aiPriority' in data) || (data.aiPriority is string && data.aiPriority in ['high', 'normal', 'low'])) &&
+      (!('aiCategory' in data) || (data.aiCategory is string && data.aiCategory in ['clinical', 'billing', 'scheduling', 'general'])) &&
       data.isRead is bool &&
       data.isStarred is bool &&
       data.deliveryStatus is string && data.deliveryStatus.size() <= 24 &&
@@ -184,7 +196,10 @@ service cloud.firestore {
         'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerUid', 'slug', 'displayName', 'title', 'description', 'durationMinutes',
-        'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'createdAt', 'updatedAt'
+        'timezone', 'startHour', 'endHour', 'workingDays', 'isActive',
+        'depositEnabled', 'depositAmount', 'depositCurrency',
+        'portalBrandName', 'portalLogoUrl', 'portalAccentColor', 'hidePlatformBranding',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerUid) &&
       isValidSlug(data.slug) &&
@@ -199,6 +214,13 @@ service cloud.firestore {
       data.workingDays is list && data.workingDays.size() >= 1 && data.workingDays.size() <= 7 &&
       data.workingDays[0] is int && data.workingDays[0] >= 0 && data.workingDays[0] <= 6 &&
       data.isActive is bool &&
+      (!('depositEnabled' in data) || data.depositEnabled is bool) &&
+      (!('depositAmount' in data) || (data.depositAmount is number && data.depositAmount >= 0 && data.depositAmount <= 1000000)) &&
+      (!('depositCurrency' in data) || (data.depositCurrency is string && data.depositCurrency in ['INR', 'USD'])) &&
+      (!('portalBrandName' in data) || (data.portalBrandName is string && data.portalBrandName.size() <= 100)) &&
+      (!('portalLogoUrl' in data) || (data.portalLogoUrl is string && data.portalLogoUrl.size() <= 500 && (data.portalLogoUrl == '' || data.portalLogoUrl.matches('^https://[^\\s"\'<>]+$')))) &&
+      (!('portalAccentColor' in data) || (data.portalAccentColor is string && (data.portalAccentColor == '' || data.portalAccentColor.matches('^#[0-9a-fA-F]{6}$')))) &&
+      (!('hidePlatformBranding' in data) || data.hidePlatformBranding is bool) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -209,7 +231,9 @@ service cloud.firestore {
         'startMinutes', 'durationMinutes', 'timezone', 'status', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerUid', 'slug', 'guestName', 'guestEmail', 'notes', 'dateStr',
-        'startMinutes', 'durationMinutes', 'timezone', 'status', 'createdAt', 'updatedAt'
+        'startMinutes', 'durationMinutes', 'timezone', 'status',
+        'paymentStatus', 'paymentGateway', 'paymentAmount', 'paymentCurrency', 'paymentReference',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerUid) &&
       isValidSlug(data.slug) &&
@@ -223,6 +247,11 @@ service cloud.firestore {
       data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 120 &&
       data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
       data.status is string && data.status.size() <= 16 && data.status in ['confirmed', 'cancelled'] &&
+      (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['not_required', 'paid', 'pending'])) &&
+      (!('paymentGateway' in data) || (data.paymentGateway is string && data.paymentGateway in ['razorpay', 'stripe', 'paypal', 'sandbox', 'none'])) &&
+      (!('paymentAmount' in data) || (data.paymentAmount is number && data.paymentAmount >= 0 && data.paymentAmount <= 1000000)) &&
+      (!('paymentCurrency' in data) || (data.paymentCurrency is string && data.paymentCurrency in ['INR', 'USD'])) &&
+      (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 128)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -270,7 +299,9 @@ service cloud.firestore {
         'sizeBytes', 'contentText', 'isActive', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerUid', 'fileId', 'shareSlug', 'name', 'mimeType',
-        'sizeBytes', 'contentText', 'isActive', 'createdAt', 'updatedAt'
+        'sizeBytes', 'contentText', 'isActive',
+        'portalBrandName', 'portalLogoUrl', 'portalAccentColor', 'hidePlatformBranding',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerUid) &&
       data.ownerUid == request.auth.uid &&
@@ -282,6 +313,10 @@ service cloud.firestore {
       data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288 &&
       data.contentText is string && data.contentText.size() <= 200000 &&
       data.isActive is bool &&
+      (!('portalBrandName' in data) || (data.portalBrandName is string && data.portalBrandName.size() <= 100)) &&
+      (!('portalLogoUrl' in data) || (data.portalLogoUrl is string && data.portalLogoUrl.size() <= 500 && (data.portalLogoUrl == '' || data.portalLogoUrl.matches('^https://[^\\s"\'<>]+$')))) &&
+      (!('portalAccentColor' in data) || (data.portalAccentColor is string && (data.portalAccentColor == '' || data.portalAccentColor.matches('^#[0-9a-fA-F]{6}$')))) &&
+      (!('hidePlatformBranding' in data) || data.hidePlatformBranding is bool) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -349,7 +384,9 @@ service cloud.firestore {
         'razorpayPaymentId', 'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'uid', 'planTier', 'billingStatus', 'razorpayCustomerId', 'razorpaySubscriptionId',
-        'razorpayPaymentId', 'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'createdAt', 'updatedAt'
+        'razorpayPaymentId', 'gatewayProvider', 'billingCurrency', 'stripeCustomerId',
+        'stripeSubscriptionId', 'paypalSubscriptionId', 'paypalOrderId',
+        'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
       data.uid == uid &&
@@ -359,10 +396,48 @@ service cloud.firestore {
       data.razorpayCustomerId is string && data.razorpayCustomerId.size() <= 128 &&
       data.razorpaySubscriptionId is string && data.razorpaySubscriptionId.size() <= 128 &&
       data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 128 &&
+      (!('gatewayProvider' in data) || (data.gatewayProvider is string && data.gatewayProvider in ['none', 'razorpay', 'stripe', 'paypal', 'admin'])) &&
+      (!('billingCurrency' in data) || (data.billingCurrency is string && data.billingCurrency in ['INR', 'USD'])) &&
+      (!('stripeCustomerId' in data) || (data.stripeCustomerId is string && data.stripeCustomerId.size() <= 128)) &&
+      (!('stripeSubscriptionId' in data) || (data.stripeSubscriptionId is string && data.stripeSubscriptionId.size() <= 128)) &&
+      (!('paypalSubscriptionId' in data) || (data.paypalSubscriptionId is string && data.paypalSubscriptionId.size() <= 128)) &&
+      (!('paypalOrderId' in data) || (data.paypalOrderId is string && data.paypalOrderId.size() <= 128)) &&
       data.maxMailboxes is int && data.maxMailboxes >= 1 && data.maxMailboxes <= 100 &&
       data.maxCustomDomains is int && data.maxCustomDomains >= 0 && data.maxCustomDomains <= 50 &&
       data.maxDriveBytes is int && data.maxDriveBytes >= 0 && data.maxDriveBytes <= 107374182400 &&
       data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidGatewayCatalog(data) {
+      return data.keys().hasAll([
+        'razorpayEnabled', 'razorpayProPlanId', 'razorpayTeamPlanId',
+        'stripeEnabled', 'stripeProPriceId', 'stripeTeamPriceId',
+        'paypalEnabled', 'paypalProPlanId', 'paypalTeamPlanId',
+        'proMonthlyInr', 'teamMonthlyInr', 'proMonthlyUsd', 'teamMonthlyUsd',
+        'defaultCurrency', 'updatedBy', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'razorpayEnabled', 'razorpayProPlanId', 'razorpayTeamPlanId',
+        'stripeEnabled', 'stripeProPriceId', 'stripeTeamPriceId',
+        'paypalEnabled', 'paypalProPlanId', 'paypalTeamPlanId',
+        'proMonthlyInr', 'teamMonthlyInr', 'proMonthlyUsd', 'teamMonthlyUsd',
+        'defaultCurrency', 'updatedBy', 'updatedAt'
+      ]) &&
+      data.razorpayEnabled is bool &&
+      data.razorpayProPlanId is string && data.razorpayProPlanId.size() <= 128 &&
+      data.razorpayTeamPlanId is string && data.razorpayTeamPlanId.size() <= 128 &&
+      data.stripeEnabled is bool &&
+      data.stripeProPriceId is string && data.stripeProPriceId.size() <= 128 &&
+      data.stripeTeamPriceId is string && data.stripeTeamPriceId.size() <= 128 &&
+      data.paypalEnabled is bool &&
+      data.paypalProPlanId is string && data.paypalProPlanId.size() <= 128 &&
+      data.paypalTeamPlanId is string && data.paypalTeamPlanId.size() <= 128 &&
+      data.proMonthlyInr is int && data.proMonthlyInr >= 0 && data.proMonthlyInr <= 1000000 &&
+      data.teamMonthlyInr is int && data.teamMonthlyInr >= 0 && data.teamMonthlyInr <= 1000000 &&
+      data.proMonthlyUsd is int && data.proMonthlyUsd >= 0 && data.proMonthlyUsd <= 100000 &&
+      data.teamMonthlyUsd is int && data.teamMonthlyUsd >= 0 && data.teamMonthlyUsd <= 100000 &&
+      data.defaultCurrency is string && data.defaultCurrency in ['INR', 'USD'] &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 254 &&
       data.updatedAt is timestamp;
     }
 
@@ -454,6 +529,17 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(enquiryId);
     }
 
+    // Public non-secret payment gateway catalog (Super Admin writable)
+    match /gatewayCatalog/{catalogId} {
+      allow get: if catalogId == 'default';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        catalogId == 'default' &&
+        isValidGatewayCatalog(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // Workspace subscription entitlements (admins manage tiers; owners initialize starter)
     match /subscriptions/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
@@ -473,7 +559,12 @@ service cloud.firestore {
             incoming().maxDriveBytes == 524288000 &&
             incoming().razorpayCustomerId == '' &&
             incoming().razorpaySubscriptionId == '' &&
-            incoming().razorpayPaymentId == ''
+            incoming().razorpayPaymentId == '' &&
+            (!('gatewayProvider' in incoming()) || incoming().gatewayProvider == 'none') &&
+            (!('stripeCustomerId' in incoming()) || incoming().stripeCustomerId == '') &&
+            (!('stripeSubscriptionId' in incoming()) || incoming().stripeSubscriptionId == '') &&
+            (!('paypalSubscriptionId' in incoming()) || incoming().paypalSubscriptionId == '') &&
+            (!('paypalOrderId' in incoming()) || incoming().paypalOrderId == '')
           )
         );
       allow update: if isAdmin() && isValidId(uid) &&
@@ -483,7 +574,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'planTier', 'billingStatus', 'razorpayCustomerId', 'razorpaySubscriptionId',
-          'razorpayPaymentId', 'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'updatedAt'
+          'razorpayPaymentId', 'gatewayProvider', 'billingCurrency', 'stripeCustomerId',
+          'stripeSubscriptionId', 'paypalSubscriptionId', 'paypalOrderId',
+          'maxMailboxes', 'maxCustomDomains', 'maxDriveBytes', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -503,7 +596,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'activeDomain', 'senderLocalPart', 'timezone', 'updatedAt'
+          'displayName', 'activeDomain', 'senderLocalPart', 'timezone',
+          'themeMode', 'density', 'customLabels', 'signatureHtml', 'updatedAt'
         ]);
       allow delete: if false;
 
@@ -539,9 +633,12 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['folder', 'isRead', 'isStarred', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'folder', 'isRead', 'isStarred', 'labels', 'snoozedUntil',
+              'aiSummary', 'aiPriority', 'aiCategory', 'updatedAt'
+            ]) ||
             (existing().folder == 'drafts' && incoming().diff(existing()).affectedKeys().hasOnly([
-              'folder', 'toEmail', 'subject', 'snippet', 'bodyText', 'deliveryStatus',
+              'folder', 'toEmail', 'subject', 'snippet', 'bodyText', 'bodyHtml', 'deliveryStatus',
               'attachmentNames', 'attachmentDriveIds', 'isRead', 'updatedAt'
             ]))
           );
@@ -616,7 +713,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'title', 'description', 'durationMinutes',
-          'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'updatedAt'
+          'timezone', 'startHour', 'endHour', 'workingDays', 'isActive',
+          'depositEnabled', 'depositAmount', 'depositCurrency',
+          'portalBrandName', 'portalLogoUrl', 'portalAccentColor', 'hidePlatformBranding',
+          'updatedAt'
         ]);
       allow delete: if isOwner(existing().ownerUid) && isValidSlug(slug);
 
@@ -632,6 +732,10 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/bookingProfiles/$(slug)) &&
           get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.isActive == true &&
           get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.ownerUid == incoming().ownerUid &&
+          (
+            !(get(/databases/$(database)/documents/bookingProfiles/$(slug)).data.get('depositEnabled', false) == true) ||
+            ('paymentStatus' in incoming() && incoming().paymentStatus == 'paid' && 'paymentReference' in incoming() && incoming().paymentReference is string && incoming().paymentReference.size() >= 4)
+          ) &&
           existsAfter(/databases/$(database)/documents/bookingProfiles/$(slug)/busySlots/$(bookingId));
         allow update: if isValidId(bookingId) &&
           isOwner(existing().ownerUid) &&
@@ -694,7 +798,9 @@ service cloud.firestore {
         incoming().shareSlug == existing().shareSlug &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'name', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'isActive', 'name', 'portalBrandName', 'portalLogoUrl', 'portalAccentColor', 'hidePlatformBranding', 'updatedAt'
+        ]);
       allow delete: if isOwner(existing().ownerUid);
     }
   }

@@ -12,6 +12,7 @@ import {
 import {
   Archive,
   Calendar,
+  Clock,
   CreditCard,
   FileEdit,
   FolderKanban,
@@ -55,20 +56,24 @@ import { randomId } from './lib/validators';
 import {
   claimApprovedEnquiryOnLogin,
   claimSharedMailboxRoute,
-  confirmRazorpayPayment,
+  confirmUnifiedBillingPayment,
   createMailMessage,
+  DEFAULT_GATEWAY_CATALOG,
   ensureSubscriptionDoc,
   ensureWorkspaceProfile,
   fetchBillingServerStatus,
+  fetchGatewayCatalog,
   fetchOwnerBookings,
   fetchServerBillingEntitlement,
   isBootstrapAdminEmail,
   recordDeliveryLog,
+  resurfaceSnoozedMessages,
   syncMailboxRouteToWorker,
   syncUserRoutesToWorker,
 } from './lib/workspaceService';
 import type {
   AdminUser,
+  BillingCurrency,
   BillingServerStatus,
   BookingProfile,
   BookingRequest,
@@ -77,10 +82,12 @@ import type {
   DomainConfig,
   DomainEnquiry,
   DriveFile,
+  GatewayCatalog,
   MailboxRoute,
   MailFolder,
   MailMessage,
   MailServerStatus,
+  PaymentGatewayId,
   ToastNotice,
   UserProfile,
   WorkspaceSection,
@@ -136,6 +143,7 @@ function SunmedxWorkspace() {
     teamPlanConfigured: false,
     mode: 'sandbox',
   });
+  const [gatewayCatalog, setGatewayCatalog] = useState<GatewayCatalog>(DEFAULT_GATEWAY_CATALOG);
   const [loadingData, setLoadingData] = useState(true);
 
   const [serverStatus, setServerStatus] = useState<MailServerStatus>({
@@ -150,6 +158,9 @@ function SunmedxWorkspace() {
     replyTo?: MailMessage | null;
     draft?: MailMessage | null;
     attachment?: DriveFile | null;
+    initialSubject?: string;
+    initialBodyText?: string;
+    initialBodyHtml?: string;
   }>({ open: false });
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -287,12 +298,32 @@ function SunmedxWorkspace() {
   }, [firebaseReady, authReady, uid]);
 
   useEffect(() => {
+    const isMidnight = profile?.themeMode === 'midnight' && route.type === 'workspace';
+    document.documentElement.classList.toggle('dark', Boolean(isMidnight));
+    return () => {
+      document.documentElement.classList.remove('dark');
+    };
+  }, [profile?.themeMode, route.type]);
+
+  useEffect(() => {
     if (!firebaseReady || !authReady || !uid || !profileReady || !db) {
       setLoadingData(false);
       return;
     }
 
     setLoadingData(true);
+
+    const unsubUserDoc = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (snap.exists()) {
+          setProfile(snap.data() as UserProfile);
+        }
+      },
+      () => {
+        // Non-fatal
+      }
+    );
 
     const unsubProfile = onSnapshot(
       query(collection(db, 'users', uid, 'domains'), limit(20)),
@@ -415,6 +446,7 @@ function SunmedxWorkspace() {
     }
 
     return () => {
+      unsubUserDoc();
       unsubProfile();
       unsubMsgs();
       unsubEvents();
@@ -431,11 +463,13 @@ function SunmedxWorkspace() {
   const refreshBilling = useCallback(async () => {
     if (!uid) return;
     try {
-      const [statusRes, ledgerRes] = await Promise.all([
+      const [statusRes, ledgerRes, catalogRes] = await Promise.all([
         fetchBillingServerStatus().catch(() => null),
         fetchServerBillingEntitlement().catch(() => null),
+        fetchGatewayCatalog().catch(() => null),
       ]);
       if (statusRes) setBillingStatus(statusRes);
+      if (catalogRes) setGatewayCatalog(catalogRes);
       setServerBilling(ledgerRes);
     } catch {
       // Non-fatal
@@ -587,43 +621,79 @@ function SunmedxWorkspace() {
   useEffect(() => {
     if (!firebaseReady || !authReady || !uid || !profileReady) return;
     const params = new URLSearchParams(window.location.search);
+    const gatewayParam = params.get('gateway') || '';
     const paymentId = params.get('razorpay_payment_id') || '';
     const signature = params.get('razorpay_signature') || '';
-    if (!paymentId || !signature || handledRazorpayRef.current === paymentId) return;
-    handledRazorpayRef.current = paymentId;
+    const stripeSessionId = params.get('stripe_session_id') || '';
+    const paypalToken = params.get('token') || '';
+    const paypalSubId = params.get('subscription_id') || '';
+    const isCancel = params.get('billing_cancel') === '1';
 
-    let pendingTier: 'pro' | 'team' = 'pro';
-    try {
-      const saved = window.sessionStorage.getItem('sunmedx_pending_plan_tier');
-      if (saved === 'team' || saved === 'pro') pendingTier = saved;
-    } catch {
-      // Default pro
+    if (isCancel) {
+      notify('info', 'Checkout cancelled.');
+      setSection('billing');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
     }
 
-    confirmRazorpayPayment({
+    let gateway: PaymentGatewayId | null = null;
+    let idempotencyKey = '';
+    if (paymentId && signature) {
+      gateway = 'razorpay';
+      idempotencyKey = `rzp_${paymentId}`;
+    } else if (gatewayParam === 'stripe' && stripeSessionId) {
+      gateway = 'stripe';
+      idempotencyKey = `stripe_${stripeSessionId}`;
+    } else if (gatewayParam === 'paypal' && (paypalToken || paypalSubId)) {
+      gateway = 'paypal';
+      idempotencyKey = `paypal_${paypalSubId || paypalToken}`;
+    }
+
+    if (!gateway || !idempotencyKey || handledRazorpayRef.current === idempotencyKey) return;
+    handledRazorpayRef.current = idempotencyKey;
+
+    let pendingTier: 'pro' | 'team' = params.get('planTier') === 'team' ? 'team' : 'pro';
+    let pendingCurrency: BillingCurrency = params.get('currency') === 'USD' ? 'USD' : 'INR';
+    try {
+      const savedTier = window.sessionStorage.getItem('sunmedx_pending_plan_tier');
+      if (savedTier === 'team' || savedTier === 'pro') pendingTier = savedTier;
+      const savedCurr = window.sessionStorage.getItem('sunmedx_pending_currency');
+      if (savedCurr === 'USD' || savedCurr === 'INR') pendingCurrency = savedCurr;
+    } catch {
+      // Default
+    }
+
+    confirmUnifiedBillingPayment({
+      gateway,
       planTier: pendingTier,
-      razorpay_payment_id: paymentId,
+      currency: pendingCurrency,
+      stripe_session_id: stripeSessionId || undefined,
+      paypal_order_id: paypalToken || undefined,
+      paypal_subscription_id: paypalSubId || undefined,
+      razorpay_payment_id: paymentId || undefined,
       razorpay_subscription_id: params.get('razorpay_subscription_id') || undefined,
       razorpay_payment_link_id: params.get('razorpay_payment_link_id') || undefined,
       razorpay_payment_link_reference_id: params.get('razorpay_payment_link_reference_id') || undefined,
       razorpay_payment_link_status: params.get('razorpay_payment_link_status') || undefined,
-      razorpay_signature: signature,
+      razorpay_signature: signature || undefined,
     })
       .then((res) => {
         if (res.ok && res.billing) {
           setServerBilling(res.billing);
-          notify('success', `Razorpay payment confirmed! ${pendingTier.toUpperCase()} plan is now active.`);
+          notify('success', `${gateway?.toUpperCase()} payment confirmed! ${pendingTier.toUpperCase()} plan is now active.`);
           setSection('billing');
         } else {
-          notify('error', res.error || 'Unable to verify Razorpay payment.');
+          notify('error', res.error || `Unable to verify ${gateway} payment.`);
         }
       })
       .catch(() => {
-        notify('error', 'Failed to confirm Razorpay payment.');
+        notify('error', `Failed to confirm ${gateway} payment.`);
       })
       .finally(() => {
         try {
           window.sessionStorage.removeItem('sunmedx_pending_plan_tier');
+          window.sessionStorage.removeItem('sunmedx_pending_gateway');
+          window.sessionStorage.removeItem('sunmedx_pending_currency');
         } catch {
           // Ignore
         }
@@ -788,6 +858,19 @@ function SunmedxWorkspace() {
     };
   }, [firebaseReady, authReady, uid, profileReady, syncInboundQueue]);
 
+  useEffect(() => {
+    if (!firebaseReady || !authReady || !uid || !profileReady) return;
+    void resurfaceSnoozedMessages(uid, messages).then((count) => {
+      if (count > 0) {
+        notify('info', `${count} snoozed message${count > 1 ? 's' : ''} returned to Inbox.`);
+      }
+    });
+    const timer = window.setInterval(() => {
+      void resurfaceSnoozedMessages(uid, messages);
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [firebaseReady, authReady, uid, profileReady, messages, notify]);
+
   const handleSyncInboundFromAdmin = useCallback(async () => {
     await syncInboundQueue(false);
   }, [syncInboundQueue]);
@@ -859,7 +942,12 @@ function SunmedxWorkspace() {
     );
   }
 
-  const unreadCount = messages.filter((m) => m.folder === 'inbox' && !m.isRead).length;
+  const unreadCount = messages.filter(
+    (m) => m.folder === 'inbox' && !m.isRead && !(m.snoozedUntil && Date.parse(m.snoozedUntil) > Date.now())
+  ).length;
+  const snoozedCount = messages.filter(
+    (m) => m.snoozedUntil && Date.parse(m.snoozedUntil) > Date.now() && m.folder !== 'trash' && m.folder !== 'spam'
+  ).length;
   const spamCount = messages.filter((m) => m.folder === 'spam').length;
   const activeDomain = domains[0]?.domainName || profile.activeDomain || 'mail.sunmedx.sbs';
   const activePrefix = domains[0]?.senderPrefix || profile.senderLocalPart;
@@ -882,6 +970,7 @@ function SunmedxWorkspace() {
   const folderItems: Array<{ id: MailFolder; label: string; icon: React.ReactNode; count?: number }> = [
     { id: 'inbox', label: 'Inbox', icon: <Inbox className="w-3.5 h-3.5" />, count: unreadCount || undefined },
     { id: 'starred', label: 'Starred', icon: <Star className="w-3.5 h-3.5" /> },
+    { id: 'snoozed', label: 'Snoozed', icon: <Clock className="w-3.5 h-3.5" />, count: snoozedCount || undefined },
     { id: 'sent', label: 'Sent', icon: <Send className="w-3.5 h-3.5" /> },
     { id: 'drafts', label: 'Drafts', icon: <FileEdit className="w-3.5 h-3.5" /> },
     { id: 'spam', label: 'Spam', icon: <ShieldAlert className="w-3.5 h-3.5" />, count: spamCount || undefined },
@@ -1004,8 +1093,8 @@ function SunmedxWorkspace() {
         </div>
       )}
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+      <div className="flex-1 min-w-0 flex flex-col bg-slate-50 dark:bg-slate-950">
+        <header className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1116,12 +1205,21 @@ function SunmedxWorkspace() {
               activeFolder={activeFolder}
               searchQuery={searchQuery}
               loading={loadingData}
+              isAdmin={isAdmin}
+              planTier={effectiveSubscription.planTier}
               onSelectFolder={setActiveFolder}
+              onOpenBilling={() => setSection('billing')}
+              onProfilePrefsUpdated={(prefs) =>
+                setProfile((prev) => (prev ? { ...prev, ...prefs } : prev))
+              }
               onCompose={(opts) =>
                 setComposeState({
                   open: true,
                   replyTo: opts?.replyTo || null,
                   draft: opts?.draft || null,
+                  initialSubject: opts?.initialSubject,
+                  initialBodyText: opts?.initialBodyText,
+                  initialBodyHtml: opts?.initialBodyHtml,
                 })
               }
               onSyncInbound={handleSyncInboundFromAdmin}
@@ -1137,6 +1235,8 @@ function SunmedxWorkspace() {
               bookings={bookings}
               searchQuery={searchQuery}
               loading={loadingData}
+              isAdmin={isAdmin}
+              planTier={effectiveSubscription.planTier}
               onOpenPublicBooking={(slug) => navigate(`/book/${slug}`)}
               onNotify={notify}
             />
@@ -1146,6 +1246,7 @@ function SunmedxWorkspace() {
             <DriveView
               profile={profile}
               files={driveFiles}
+              bookingProfile={bookingProfile}
               searchQuery={searchQuery}
               loading={loadingData}
               onSendViaMail={(file) =>
@@ -1163,6 +1264,7 @@ function SunmedxWorkspace() {
               emailVerified={Boolean(user.emailVerified)}
               subscription={effectiveSubscription}
               billingStatus={billingStatus}
+              gatewayCatalog={gatewayCatalog}
               mailboxRoutes={userOwnedRoutes}
               syncedRouteEmails={syncedRouteEmails}
               routeSyncStatus={routeSyncStatus}
@@ -1191,10 +1293,12 @@ function SunmedxWorkspace() {
               enquiries={enquiries}
               subscription={effectiveSubscription}
               billingStatus={billingStatus}
+              gatewayCatalog={gatewayCatalog}
               isAdmin={isAdmin}
               serverStatus={serverStatus}
               onSyncInbound={handleSyncInboundFromAdmin}
               onRefreshBilling={refreshBilling}
+              onSaveGatewayCatalog={setGatewayCatalog}
               onNotify={notify}
             />
           )}
@@ -1211,6 +1315,12 @@ function SunmedxWorkspace() {
           replyTo={composeState.replyTo}
           initialDraft={composeState.draft}
           initialAttachment={composeState.attachment}
+          initialSubject={composeState.initialSubject}
+          initialBodyText={composeState.initialBodyText}
+          initialBodyHtml={composeState.initialBodyHtml}
+          onProfileSignatureSaved={(signatureHtml) =>
+            setProfile((prev) => (prev ? { ...prev, signatureHtml } : prev))
+          }
           onClose={() => setComposeState({ open: false })}
           onNotify={notify}
         />

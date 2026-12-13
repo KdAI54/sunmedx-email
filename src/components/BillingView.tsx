@@ -11,20 +11,24 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { getPlanDefinition, PLAN_CATALOG } from '../lib/plans';
+import { formatPlanPrice, getPlanDefinition, PLAN_CATALOG } from '../lib/plans';
 import { formatBytes, formatTimestamp, REGEX } from '../lib/validators';
 import {
   claimSharedMailboxRoute,
-  createRazorpaySubscriptionCheckout,
+  createUnifiedBillingCheckout,
+  DEFAULT_GATEWAY_CATALOG,
   deleteMailboxRoute,
   toggleMailboxRouteStatus,
 } from '../lib/workspaceService';
 import type {
+  BillingCurrency,
   BillingServerStatus,
   DomainConfig,
   DomainEnquiry,
   DriveFile,
+  GatewayCatalog,
   MailboxRoute,
+  PaymentGatewayId,
   PlanTier,
   UserProfile,
   WorkspaceSubscription,
@@ -36,6 +40,7 @@ interface BillingViewProps {
   emailVerified: boolean;
   subscription: WorkspaceSubscription;
   billingStatus: BillingServerStatus;
+  gatewayCatalog?: GatewayCatalog;
   mailboxRoutes: MailboxRoute[];
   syncedRouteEmails: string[];
   routeSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
@@ -63,6 +68,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
   emailVerified,
   subscription,
   billingStatus,
+  gatewayCatalog,
   mailboxRoutes,
   syncedRouteEmails,
   routeSyncStatus,
@@ -75,12 +81,17 @@ export const BillingView: React.FC<BillingViewProps> = ({
   onOpenAdminDomains,
   onNotify,
 }) => {
+  const catalog = gatewayCatalog || DEFAULT_GATEWAY_CATALOG;
   const [newPrefix, setNewPrefix] = useState('');
   const [claimingRoute, setClaimingRoute] = useState(false);
   const [resyncingRouteId, setResyncingRouteId] = useState<string | null>(null);
   const [upgradingTier, setUpgradingTier] = useState<PlanTier | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sandboxNotice, setSandboxNotice] = useState<string | null>(null);
+  const [currency, setCurrency] = useState<BillingCurrency>(catalog.defaultCurrency || 'INR');
+  const [selectedGateway, setSelectedGateway] = useState<PaymentGatewayId>(
+    catalog.razorpayEnabled ? 'razorpay' : catalog.stripeEnabled ? 'stripe' : 'paypal'
+  );
 
   const activePlan = getPlanDefinition(subscription.planTier);
   const totalDriveBytes = driveFiles.reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
@@ -161,27 +172,34 @@ export const BillingView: React.FC<BillingViewProps> = ({
     setUpgradingTier(tier);
     setSandboxNotice(null);
     try {
-      const res = await createRazorpaySubscriptionCheckout(tier);
+      const res = await createUnifiedBillingCheckout({
+        gateway: selectedGateway,
+        planTier: tier,
+        currency,
+      });
       if (!res.ok) {
-        onNotify('error', res.error || 'Unable to start Razorpay checkout.');
+        onNotify('error', res.error || `Unable to start ${selectedGateway} checkout.`);
         return;
       }
-      if (res.mode === 'sandbox' || !res.shortUrl) {
+      const targetUrl = res.checkoutUrl || res.shortUrl;
+      if (res.mode === 'sandbox' || !targetUrl) {
         setSandboxNotice(
           res.detail ||
-            'Razorpay API keys are not set yet. Add RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET in Cloudflare Secrets to open live Razorpay checkout.'
+            `${selectedGateway.toUpperCase()} keys are not configured yet. Configure the server secrets in your deployment environment to launch live ${currency} checkout.`
         );
-        onNotify('info', 'Razorpay checkout is currently in sandbox mode.');
+        onNotify('info', `${selectedGateway.toUpperCase()} checkout is currently in sandbox mode.`);
         return;
       }
       try {
         window.sessionStorage.setItem('sunmedx_pending_plan_tier', tier);
+        window.sessionStorage.setItem('sunmedx_pending_gateway', selectedGateway);
+        window.sessionStorage.setItem('sunmedx_pending_currency', currency);
       } catch {
         // Ignore sessionStorage restrictions
       }
-      window.location.href = res.shortUrl;
+      window.location.href = targetUrl;
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Unable to reach Razorpay billing API.');
+      onNotify('error', err instanceof Error ? err.message : 'Unable to reach billing checkout API.');
     } finally {
       setUpgradingTier(null);
     }
@@ -197,6 +215,37 @@ export const BillingView: React.FC<BillingViewProps> = ({
     }
   };
 
+  const allGatewayOptions: Array<{
+    id: PaymentGatewayId;
+    label: string;
+    region: string;
+    ready: boolean;
+    enabled: boolean;
+  }> = [
+    {
+      id: 'razorpay',
+      label: 'Razorpay',
+      region: 'India · UPI / Cards / NetBanking',
+      ready: billingStatus.razorpayConfigured,
+      enabled: catalog.razorpayEnabled,
+    },
+    {
+      id: 'stripe',
+      label: 'Stripe',
+      region: 'International · Visa / MC / Amex / Apple Pay',
+      ready: Boolean(billingStatus.stripeConfigured),
+      enabled: catalog.stripeEnabled,
+    },
+    {
+      id: 'paypal',
+      label: 'PayPal',
+      region: 'International · PayPal Wallet & Cards',
+      ready: Boolean(billingStatus.paypalConfigured),
+      enabled: catalog.paypalEnabled,
+    },
+  ];
+  const gatewayOptions = allGatewayOptions.filter((g) => g.enabled);
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto space-y-5 pr-0.5">
       {/* Plan Header */}
@@ -210,12 +259,32 @@ export const BillingView: React.FC<BillingViewProps> = ({
           </div>
           <p className="text-xs text-slate-200">
             Active plan: <strong className="text-[#F8C72E]">{activePlan.name}</strong> (
-            {activePlan.priceDisplay}
-            {activePlan.priceMonthlyInr > 0 ? '/mo' : ''}) ·{' '}
-            {billingStatus.razorpayConfigured ? 'Razorpay Live Checkout Ready' : 'Razorpay Keys Pending Setup'}
+            {formatPlanPrice(subscription.planTier, currency, catalog)}
+            {subscription.planTier !== 'starter' ? '/mo' : ''}) ·{' '}
+            {billingStatus.mode === 'live' ? 'Live Payment Checkout Ready' : 'Sandbox Preview Mode'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-0.5 bg-[#171454] border border-white/15 rounded-lg text-xs">
+            {(['INR', 'USD'] as const).map((curr) => (
+              <button
+                key={curr}
+                type="button"
+                onClick={() => {
+                  setCurrency(curr);
+                  if (curr === 'USD' && selectedGateway === 'razorpay') {
+                    if (catalog.stripeEnabled) setSelectedGateway('stripe');
+                    else if (catalog.paypalEnabled) setSelectedGateway('paypal');
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
+                  currency === curr ? 'bg-[#F8C72E] text-[#1E1B4B]' : 'text-slate-200 hover:text-white'
+                }`}
+              >
+                {curr === 'INR' ? 'INR (₹)' : 'USD ($)'}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             disabled={refreshing}
@@ -304,6 +373,47 @@ export const BillingView: React.FC<BillingViewProps> = ({
         </div>
       )}
 
+      {/* Gateway Checkout Selector */}
+      {gatewayOptions.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-900">Preferred Checkout Gateway</span>
+            <span className="text-slate-500">
+              Select India (Razorpay) or International (Stripe / PayPal)
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {gatewayOptions.map((gw) => {
+              const active = selectedGateway === gw.id;
+              return (
+                <button
+                  key={gw.id}
+                  type="button"
+                  onClick={() => setSelectedGateway(gw.id)}
+                  className={`text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#211D70] bg-slate-50 ring-1 ring-[#211D70]'
+                      : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">{gw.label}</span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        gw.ready ? 'text-teal-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {gw.ready ? 'Ready' : 'Sandbox'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{gw.region}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 3-Tier Plan Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {Object.values(PLAN_CATALOG).map((plan) => {
@@ -312,6 +422,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
           const isDowngrade =
             (subscription.planTier === 'team' && plan.id !== 'team') ||
             (subscription.planTier === 'pro' && plan.id === 'starter');
+          const formattedPrice = formatPlanPrice(plan.id, currency, catalog);
 
           return (
             <div
@@ -335,7 +446,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
 
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-2xl font-display font-bold text-slate-900 tabular-nums">
-                    {plan.priceDisplay}
+                    {formattedPrice}
                   </span>
                   <span className="text-xs text-slate-500">{plan.billingCadence}</span>
                 </div>
@@ -363,8 +474,8 @@ export const BillingView: React.FC<BillingViewProps> = ({
                     className="w-full py-2.5 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                   >
                     {upgradingTier === plan.id
-                      ? 'Preparing Razorpay Checkout...'
-                      : `Upgrade to ${plan.name}`}
+                      ? `Preparing ${selectedGateway.toUpperCase()}...`
+                      : `Upgrade via ${selectedGateway.charAt(0).toUpperCase()}${selectedGateway.slice(1)}`}
                   </button>
                 ) : (
                   <div className="w-full py-2 text-center text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg">

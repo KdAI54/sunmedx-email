@@ -19,11 +19,12 @@ import {
   toggleDriveFileShare,
 } from '../lib/workspaceService';
 import { formatBytes, formatTimestamp, LIMITS } from '../lib/validators';
-import type { DriveFile, UserProfile } from '../types/workspace';
+import type { BookingProfile, DriveFile, UserProfile } from '../types/workspace';
 
 interface DriveViewProps {
   profile: UserProfile;
   files: DriveFile[];
+  bookingProfile?: BookingProfile | null;
   searchQuery: string;
   loading: boolean;
   onSendViaMail: (file: DriveFile) => void;
@@ -36,12 +37,25 @@ const FOLDERS = ['All', 'Clinical', 'Templates', 'Billing', 'General'];
 export const DriveView: React.FC<DriveViewProps> = ({
   profile,
   files,
+  bookingProfile,
   searchQuery,
   loading,
   onSendViaMail,
   onOpenPublicShare,
   onNotify,
 }) => {
+  const portalBranding = useMemo(
+    () =>
+      bookingProfile
+        ? {
+            portalBrandName: bookingProfile.portalBrandName || '',
+            portalLogoUrl: bookingProfile.portalLogoUrl || '',
+            portalAccentColor: bookingProfile.portalAccentColor || '',
+            hidePlatformBranding: Boolean(bookingProfile.hidePlatformBranding),
+          }
+        : undefined,
+    [bookingProfile]
+  );
   const [activeFolder, setActiveFolder] = useState('All');
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -108,6 +122,7 @@ export const DriveView: React.FC<DriveViewProps> = ({
         sizeBytes: new TextEncoder().encode(newContent).length,
         contentText: newContent,
         isPublic: newPublic,
+        portalBranding,
       });
       setSelectedFileId(id);
       setShowUploadModal(false);
@@ -316,7 +331,12 @@ export const DriveView: React.FC<DriveViewProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    await toggleDriveFileShare(profile.uid, selectedFile, !selectedFile.isPublic);
+                    await toggleDriveFileShare(
+                      profile.uid,
+                      selectedFile,
+                      !selectedFile.isPublic,
+                      portalBranding
+                    );
                     onNotify(
                       'success',
                       !selectedFile.isPublic ? 'Enabled public share link.' : 'Revoked public share link.'

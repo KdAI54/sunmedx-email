@@ -45,6 +45,24 @@
           "minLength": 2,
           "maxLength": 64
         },
+        "themeMode": {
+          "type": "string",
+          "enum": ["light", "paper", "midnight"],
+          "maxLength": 16
+        },
+        "density": {
+          "type": "string",
+          "enum": ["comfortable", "compact"],
+          "maxLength": 16
+        },
+        "customLabels": {
+          "type": "array",
+          "description": "Up to 12 custom inbox label definitions formatted as Name|#hex."
+        },
+        "signatureHtml": {
+          "type": "string",
+          "maxLength": 4000
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -196,6 +214,32 @@
         "bodyText": {
           "type": "string",
           "maxLength": 50000
+        },
+        "bodyHtml": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "labels": {
+          "type": "array",
+          "description": "Up to 8 user-assigned label tags."
+        },
+        "snoozedUntil": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "aiSummary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "aiPriority": {
+          "type": "string",
+          "enum": ["high", "normal", "low"],
+          "maxLength": 16
+        },
+        "aiCategory": {
+          "type": "string",
+          "enum": ["clinical", "billing", "scheduling", "general"],
+          "maxLength": 20
         },
         "isRead": {
           "type": "boolean"
@@ -392,6 +436,32 @@
         "isActive": {
           "type": "boolean"
         },
+        "depositEnabled": {
+          "type": "boolean"
+        },
+        "depositAmount": {
+          "type": "number"
+        },
+        "depositCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD"],
+          "maxLength": 8
+        },
+        "portalBrandName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "portalLogoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "portalAccentColor": {
+          "type": "string",
+          "maxLength": 7
+        },
+        "hidePlatformBranding": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -456,6 +526,28 @@
           "type": "string",
           "enum": ["confirmed", "cancelled"],
           "maxLength": 16
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["not_required", "paid", "pending"],
+          "maxLength": 20
+        },
+        "paymentGateway": {
+          "type": "string",
+          "enum": ["razorpay", "stripe", "paypal", "sandbox", "none"],
+          "maxLength": 20
+        },
+        "paymentAmount": {
+          "type": "number"
+        },
+        "paymentCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD"],
+          "maxLength": 8
+        },
+        "paymentReference": {
+          "type": "string",
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",
@@ -603,6 +695,21 @@
           "maxLength": 200000
         },
         "isActive": {
+          "type": "boolean"
+        },
+        "portalBrandName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "portalLogoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "portalAccentColor": {
+          "type": "string",
+          "maxLength": 7
+        },
+        "hidePlatformBranding": {
           "type": "boolean"
         },
         "createdAt": {
@@ -789,6 +896,32 @@
           "type": "string",
           "maxLength": 128
         },
+        "gatewayProvider": {
+          "type": "string",
+          "enum": ["none", "razorpay", "stripe", "paypal", "admin"],
+          "maxLength": 20
+        },
+        "billingCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD"],
+          "maxLength": 8
+        },
+        "stripeCustomerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stripeSubscriptionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "paypalSubscriptionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "paypalOrderId": {
+          "type": "string",
+          "maxLength": 128
+        },
         "maxMailboxes": {
           "type": "number"
         },
@@ -808,6 +941,36 @@
         }
       },
       "required": ["uid", "planTier", "billingStatus", "razorpayCustomerId", "razorpaySubscriptionId", "razorpayPaymentId", "maxMailboxes", "maxCustomDomains", "maxDriveBytes", "createdAt", "updatedAt"]
+    },
+    "GatewayCatalog": {
+      "title": "GatewayCatalog",
+      "description": "Public non-secret Razorpay, Stripe, and PayPal gateway flags, currency prices, and Plan/Price IDs configured by Super Admins.",
+      "type": "object",
+      "properties": {
+        "razorpayEnabled": { "type": "boolean" },
+        "razorpayProPlanId": { "type": "string", "maxLength": 128 },
+        "razorpayTeamPlanId": { "type": "string", "maxLength": 128 },
+        "stripeEnabled": { "type": "boolean" },
+        "stripeProPriceId": { "type": "string", "maxLength": 128 },
+        "stripeTeamPriceId": { "type": "string", "maxLength": 128 },
+        "paypalEnabled": { "type": "boolean" },
+        "paypalProPlanId": { "type": "string", "maxLength": 128 },
+        "paypalTeamPlanId": { "type": "string", "maxLength": 128 },
+        "proMonthlyInr": { "type": "number" },
+        "teamMonthlyInr": { "type": "number" },
+        "proMonthlyUsd": { "type": "number" },
+        "teamMonthlyUsd": { "type": "number" },
+        "defaultCurrency": { "type": "string", "enum": ["INR", "USD"], "maxLength": 8 },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "razorpayEnabled", "razorpayProPlanId", "razorpayTeamPlanId",
+        "stripeEnabled", "stripeProPriceId", "stripeTeamPriceId",
+        "paypalEnabled", "paypalProPlanId", "paypalTeamPlanId",
+        "proMonthlyInr", "teamMonthlyInr", "proMonthlyUsd", "teamMonthlyUsd",
+        "defaultCurrency", "updatedBy", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -866,6 +1029,10 @@
     "/subscriptions/{uid}": {
       "schema": { "$ref": "#/entities/WorkspaceSubscription" },
       "description": "User subscription plan tiers and quota limits."
+    },
+    "/gatewayCatalog/{catalogId}": {
+      "schema": { "$ref": "#/entities/GatewayCatalog" },
+      "description": "Public non-secret Razorpay, Stripe, and PayPal gateway catalog configuration."
     }
   }
 }

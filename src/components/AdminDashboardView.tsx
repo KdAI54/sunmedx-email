@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Copy,
   CreditCard,
@@ -23,6 +24,7 @@ import {
   BOOTSTRAP_ADMIN_EMAILS,
   claimSharedMailboxRoute,
   createAdminEnquiryPaymentLink,
+  DEFAULT_GATEWAY_CATALOG,
   deleteDomainConfig,
   deleteMailboxRoute,
   dispatchMailViaApi,
@@ -34,6 +36,7 @@ import {
   recordDeliveryLog,
   revokeAdminAccess,
   saveDomainConfig,
+  saveGatewayCatalog,
   syncBrevoEventsToFirestore,
   toggleMailboxRouteStatus,
   updateDomainEnquiryAdmin,
@@ -43,6 +46,7 @@ import {
 import { formatBytes, formatTimestamp, randomId, REGEX } from '../lib/validators';
 import type {
   AdminUser,
+  BillingCurrency,
   BillingServerStatus,
   BillingStatus,
   BookingRequest,
@@ -52,6 +56,7 @@ import type {
   DomainEnquiry,
   DriveFile,
   EnquiryStatus,
+  GatewayCatalog,
   MailboxRoute,
   MailMessage,
   MailServerStatus,
@@ -60,6 +65,7 @@ import type {
   UserProfile,
   WorkspaceSubscription,
 } from '../types/workspace';
+import { AdminDocsScopeSection } from './AdminDocsScopeSection';
 
 interface AdminDashboardViewProps {
   profile: UserProfile;
@@ -74,10 +80,12 @@ interface AdminDashboardViewProps {
   enquiries: DomainEnquiry[];
   subscription: WorkspaceSubscription;
   billingStatus: BillingServerStatus;
+  gatewayCatalog?: GatewayCatalog;
   isAdmin: boolean;
   serverStatus: MailServerStatus;
   onSyncInbound: () => Promise<void>;
   onRefreshBilling: () => Promise<void>;
+  onSaveGatewayCatalog?: (catalog: GatewayCatalog) => void;
   onNotify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }
 
@@ -86,6 +94,8 @@ type AdminTab =
   | 'domains'
   | 'enquiries'
   | 'plans'
+  | 'gateways'
+  | 'docs'
   | 'cloudflare'
   | 'logs'
   | 'access';
@@ -103,16 +113,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   enquiries,
   subscription,
   billingStatus,
+  gatewayCatalog,
   isAdmin,
   serverStatus,
   onSyncInbound,
   onRefreshBilling,
+  onSaveGatewayCatalog,
   onNotify,
 }) => {
   const primaryDomain = domains[0];
   const [activeTab, setActiveTab] = useState<AdminTab>('providers');
   const effectiveTab: AdminTab =
-    !isAdmin && (activeTab === 'enquiries' || activeTab === 'plans' || activeTab === 'access' || activeTab === 'cloudflare')
+    !isAdmin &&
+    (activeTab === 'enquiries' ||
+      activeTab === 'plans' ||
+      activeTab === 'gateways' ||
+      activeTab === 'docs' ||
+      activeTab === 'access' ||
+      activeTab === 'cloudflare')
       ? 'providers'
       : activeTab;
 
@@ -179,6 +197,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [routeEmail, setRouteEmail] = useState('');
   const [routeOwnerUid, setRouteOwnerUid] = useState('');
   const [savingManualRoute, setSavingManualRoute] = useState(false);
+
+  // Payment Gateways Catalog state
+  const [catalogDraft, setCatalogDraft] = useState<GatewayCatalog>(
+    gatewayCatalog || DEFAULT_GATEWAY_CATALOG
+  );
+  const [savingCatalog, setSavingCatalog] = useState(false);
+
+  useEffect(() => {
+    if (gatewayCatalog) {
+      setCatalogDraft(gatewayCatalog);
+    }
+  }, [gatewayCatalog]);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -612,6 +642,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
+  const handleSaveGatewayCatalogForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCatalog(true);
+    try {
+      await saveGatewayCatalog(catalogDraft, profile.email);
+      onSaveGatewayCatalog?.({ ...catalogDraft, updatedBy: profile.email });
+      onNotify('success', 'Saved multi-gateway catalog & INR/USD plan pricing.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to save payment gateway catalog.');
+    } finally {
+      setSavingCatalog(false);
+    }
+  };
+
   const spfRecord =
     preferredProvider === 'brevo'
       ? 'v=spf1 include:spf.brevo.com include:_spf.mx.cloudflare.net ~all'
@@ -693,6 +737,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       : 'Domain Enquiries',
                   ],
                   ['plans', 'Subscribers & Routes'],
+                  ['gateways', 'Payment Gateways'],
+                  ['docs', 'Docs & Scope'],
                   ['cloudflare', 'Cloudflare & GitHub'],
                 ] as const)
               : []),
@@ -1545,6 +1591,325 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {effectiveTab === 'gateways' && isAdmin && (
+        <div className="space-y-5">
+          {/* Readiness Snapshot — strictly non-secret server env status */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              {
+                name: 'Razorpay (India · INR)',
+                configured: billingStatus.razorpayConfigured,
+                enabled: catalogDraft.razorpayEnabled,
+                envVars: 'RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET',
+                hookId: 'hook_rzp',
+                hookUrl: `${appBaseUrl}/api/webhooks/razorpay`,
+              },
+              {
+                name: 'Stripe (Global · USD/Cards)',
+                configured: Boolean(billingStatus.stripeConfigured),
+                enabled: catalogDraft.stripeEnabled,
+                envVars: 'STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET',
+                hookId: 'hook_stripe',
+                hookUrl: `${appBaseUrl}/api/webhooks/stripe`,
+              },
+              {
+                name: 'PayPal (Global · USD/Wallets)',
+                configured: Boolean(billingStatus.paypalConfigured),
+                enabled: catalogDraft.paypalEnabled,
+                envVars: `PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID (${billingStatus.paypalMode || 'sandbox'})`,
+                hookId: 'hook_paypal',
+                hookUrl: `${appBaseUrl}/api/webhooks/paypal`,
+              },
+            ].map((gw) => (
+              <div key={gw.name} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">{gw.name}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Catalog: {gw.enabled ? 'Enabled in UI' : 'Hidden'}
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      gw.configured ? 'text-teal-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {gw.configured ? 'Keys Active' : 'Sandbox Preview'}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 bg-slate-50 border border-slate-200 rounded p-2 break-all">
+                  Env: {gw.envVars}
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded p-2">
+                  <span className="font-mono text-slate-600 truncate">{gw.hookUrl}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(gw.hookId, gw.hookUrl)}
+                    className="p-1 text-slate-500 hover:text-[#211D70] shrink-0 cursor-pointer"
+                    title="Copy Webhook URL"
+                  >
+                    {copiedId === gw.hookId ? (
+                      <Check className="w-3.5 h-3.5 text-teal-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <form
+            onSubmit={handleSaveGatewayCatalogForm}
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-[#211D70]" />
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    Multi-Gateway Catalog, Currency &amp; External Plan IDs
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Stores only public toggles, INR/USD plan prices, and external Plan/Price IDs in Firestore. Private secrets always stay in server environment secrets.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-600 font-medium">Default Currency:</span>
+                <select
+                  value={catalogDraft.defaultCurrency}
+                  onChange={(e) =>
+                    setCatalogDraft((prev) => ({
+                      ...prev,
+                      defaultCurrency: e.target.value as BillingCurrency,
+                    }))
+                  }
+                  className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white font-semibold"
+                >
+                  <option value="INR">INR (₹)</option>
+                  <option value="USD">USD ($)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Pro Monthly (INR ₹)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={catalogDraft.proMonthlyInr}
+                  onChange={(e) =>
+                    setCatalogDraft((prev) => ({
+                      ...prev,
+                      proMonthlyInr: Number(e.target.value) || 0,
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Team Monthly (INR ₹)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={catalogDraft.teamMonthlyInr}
+                  onChange={(e) =>
+                    setCatalogDraft((prev) => ({
+                      ...prev,
+                      teamMonthlyInr: Number(e.target.value) || 0,
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Pro Monthly (USD $)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={catalogDraft.proMonthlyUsd}
+                  onChange={(e) =>
+                    setCatalogDraft((prev) => ({
+                      ...prev,
+                      proMonthlyUsd: Number(e.target.value) || 0,
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Team Monthly (USD $)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={catalogDraft.teamMonthlyUsd}
+                  onChange={(e) =>
+                    setCatalogDraft((prev) => ({
+                      ...prev,
+                      teamMonthlyUsd: Number(e.target.value) || 0,
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="p-4 border border-slate-200 rounded-lg space-y-3 bg-slate-50/50">
+                <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900 cursor-pointer">
+                  <span>Enable Razorpay (India)</span>
+                  <input
+                    type="checkbox"
+                    checked={catalogDraft.razorpayEnabled}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, razorpayEnabled: e.target.checked }))
+                    }
+                    className="accent-[#211D70]"
+                  />
+                </label>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">Razorpay Pro Plan ID</label>
+                  <input
+                    type="text"
+                    value={catalogDraft.razorpayProPlanId}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, razorpayProPlanId: e.target.value }))
+                    }
+                    placeholder="plan_... (optional override)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">Razorpay Team Plan ID</label>
+                  <input
+                    type="text"
+                    value={catalogDraft.razorpayTeamPlanId}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, razorpayTeamPlanId: e.target.value }))
+                    }
+                    placeholder="plan_... (optional override)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 border border-slate-200 rounded-lg space-y-3 bg-slate-50/50">
+                <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900 cursor-pointer">
+                  <span>Enable Stripe (International)</span>
+                  <input
+                    type="checkbox"
+                    checked={catalogDraft.stripeEnabled}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, stripeEnabled: e.target.checked }))
+                    }
+                    className="accent-[#211D70]"
+                  />
+                </label>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">Stripe Pro Price ID</label>
+                  <input
+                    type="text"
+                    value={catalogDraft.stripeProPriceId}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, stripeProPriceId: e.target.value }))
+                    }
+                    placeholder="price_... (or inline price)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">Stripe Team Price ID</label>
+                  <input
+                    type="text"
+                    value={catalogDraft.stripeTeamPriceId}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, stripeTeamPriceId: e.target.value }))
+                    }
+                    placeholder="price_... (or inline price)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 border border-slate-200 rounded-lg space-y-3 bg-slate-50/50">
+                <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900 cursor-pointer">
+                  <span>Enable PayPal (International)</span>
+                  <input
+                    type="checkbox"
+                    checked={catalogDraft.paypalEnabled}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, paypalEnabled: e.target.checked }))
+                    }
+                    className="accent-[#211D70]"
+                  />
+                </label>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">PayPal Pro Plan ID</label>
+                  <input
+                    type="text"
+                    value={catalogDraft.paypalProPlanId}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, paypalProPlanId: e.target.value }))
+                    }
+                    placeholder="P-... (or Orders v2 fallback)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">PayPal Team Plan ID</label>
+                  <input
+                    type="text"
+                    value={catalogDraft.paypalTeamPlanId}
+                    onChange={(e) =>
+                      setCatalogDraft((prev) => ({ ...prev, paypalTeamPlanId: e.target.value }))
+                    }
+                    placeholder="P-... (or Orders v2 fallback)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200">
+              <span className="text-[11px] text-slate-500">
+                Last updated by {catalogDraft.updatedBy || PRIMARY_ADMIN_EMAIL}
+              </span>
+              <button
+                type="submit"
+                disabled={savingCatalog}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#1E1B4B] bg-[#F8C72E] hover:bg-[#211D70] hover:text-white disabled:opacity-60 rounded-lg cursor-pointer transition-colors"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>{savingCatalog ? 'Saving Catalog...' : 'Save Payment Gateway Catalog'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {effectiveTab === 'docs' && isAdmin && (
+        <AdminDocsScopeSection
+          billingStatus={billingStatus}
+          serverStatus={serverStatus}
+          gatewayCatalog={catalogDraft}
+          appBaseUrl={appBaseUrl}
+        />
       )}
 
       {effectiveTab === 'cloudflare' && isAdmin && (

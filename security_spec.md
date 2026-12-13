@@ -20,3 +20,6 @@
 10. **Guest PII Scraping on Bookings**: Unauthenticated guest or User B attempts `list` or `get` on `/bookingProfiles/dr-chen/bookings`.
 11. **Orphan / Desynced Booking Write**: Guest creates `/bookingProfiles/dr-chen/bookings/b1` without atomically creating `/busySlots/b1`, or targets an inactive booking profile.
 12. **Public Share Enumeration**: Unauthenticated user attempts `list` on `/publicShares` or reads an inactive share (`isActive: false`).
+13. **Gateway Catalog Unauthorized Mutation**: Non-admin or unverified user attempts `create` or `update` on `/gatewayCatalog/default`, or writes invalid currency/price bounds.
+14. **Paid Booking Deposit Bypass**: Guest creates `/bookingProfiles/{slug}/bookings/{bookingId}` when `depositEnabled == true` without `paymentStatus: 'paid'` and a valid `paymentReference`.
+
