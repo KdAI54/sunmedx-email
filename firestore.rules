@@ -285,8 +285,8 @@ service cloud.firestore {
       data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
       data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 64 &&
       data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
-      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288 &&
-      data.contentText is string && data.contentText.size() <= 200000 &&
+      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 750000 &&
+      data.contentText is string && data.contentText.size() <= 750000 &&
       data.isPublic is bool &&
       isValidShareSlug(data.shareSlug) &&
       data.createdAt is timestamp &&
@@ -310,8 +310,8 @@ service cloud.firestore {
       data.shareSlug == shareSlug &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
       data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
-      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288 &&
-      data.contentText is string && data.contentText.size() <= 200000 &&
+      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 750000 &&
+      data.contentText is string && data.contentText.size() <= 750000 &&
       data.isActive is bool &&
       (!('portalBrandName' in data) || (data.portalBrandName is string && data.portalBrandName.size() <= 100)) &&
       (!('portalLogoUrl' in data) || (data.portalLogoUrl is string && data.portalLogoUrl.size() <= 500 && (data.portalLogoUrl == '' || data.portalLogoUrl.matches('^https://[^\\s"\'<>]+$')))) &&

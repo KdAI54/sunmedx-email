@@ -38,6 +38,14 @@ interface ExportedHandler<E> {
   email?(message: InboundEmailMessage, env: E): Promise<void>;
 }
 
+export interface InboundAttachmentItem {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  contentText: string;
+  truncated?: boolean;
+}
+
 export interface InboundQueueItem {
   id: string;
   fromEmail: string;
@@ -46,6 +54,7 @@ export interface InboundQueueItem {
   subject: string;
   bodyText: string;
   bodyHtml?: string;
+  attachments?: InboundAttachmentItem[];
   isSpam: boolean;
   receivedAt: string;
 }
@@ -134,7 +143,8 @@ function htmlToPlainText(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<\s*(br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<\s*\/(td|th)\b[^>]*>/gi, '  ')
+    .replace(/<\s*(br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/dd|\/dt)\b[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -143,6 +153,7 @@ function htmlToPlainText(html: string): string {
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{3,}/g, '  ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -318,6 +329,49 @@ function sanitizeWorkerEmailHtml(rawHtml: unknown): string {
     .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|data:|vbscript:)[\s\S]*?\2/gi, '$1="#"')
     .trim()
     .slice(0, 100000);
+}
+
+function wrapWorkerOutboundEmailHtml(cleanHtml: string): string {
+  if (!cleanHtml) return '';
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.65;color:#0f172a;max-width:640px;">${cleanHtml}</div>`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function normalizeWorkerOutboundAttachment(item: {
+  filename: string;
+  contentText?: string;
+  mimeType?: string;
+}): { filename: string; base64Content: string; rawText?: string; isBinary: boolean; mimeType: string } | null {
+  const filename = sanitizeStr(item.filename, 160);
+  if (!filename) return null;
+  const raw = typeof item.contentText === 'string' ? item.contentText.slice(0, 5_500_000) : '';
+  const dataMatch = raw.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (dataMatch) {
+    const cleanB64 = dataMatch[2].replace(/\s+/g, '');
+    if (!cleanB64) return null;
+    return {
+      filename,
+      base64Content: cleanB64,
+      isBinary: true,
+      mimeType: sanitizeStr(dataMatch[1] || item.mimeType || 'application/octet-stream', 120),
+    };
+  }
+  const safeText = raw || ' ';
+  const bytes = new TextEncoder().encode(safeText);
+  return {
+    filename,
+    base64Content: bytesToBase64(bytes),
+    rawText: safeText,
+    isBinary: false,
+    mimeType: sanitizeStr(item.mimeType || 'text/plain; charset=utf-8', 120),
+  };
 }
 
 function getWorkerPayPalBase(env: Env): string {
@@ -549,6 +603,7 @@ export class InboundInboxDO extends DurableObject<Env> {
           subject TEXT NOT NULL,
           body_text TEXT NOT NULL,
           body_html TEXT NOT NULL DEFAULT '',
+          attachments_json TEXT NOT NULL DEFAULT '[]',
           is_spam INTEGER NOT NULL DEFAULT 0,
           received_at TEXT NOT NULL
         );
@@ -594,6 +649,7 @@ export class InboundInboxDO extends DurableObject<Env> {
       `);
       const upgradeCols = [
         `ALTER TABLE inbound_emails ADD COLUMN body_html TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE inbound_emails ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'`,
         `ALTER TABLE billing_ledger ADD COLUMN gateway_provider TEXT NOT NULL DEFAULT 'none'`,
         `ALTER TABLE billing_ledger ADD COLUMN billing_currency TEXT NOT NULL DEFAULT 'INR'`,
         `ALTER TABLE billing_ledger ADD COLUMN stripe_customer_id TEXT NOT NULL DEFAULT ''`,
@@ -612,9 +668,10 @@ export class InboundInboxDO extends DurableObject<Env> {
   }
 
   async enqueueEmail(item: InboundQueueItem): Promise<void> {
+    const attachmentsJson = JSON.stringify(Array.isArray(item.attachments) ? item.attachments.slice(0, 5) : []);
     this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO inbound_emails (id, from_email, from_name, to_email, subject, body_text, body_html, is_spam, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO inbound_emails (id, from_email, from_name, to_email, subject, body_text, body_html, attachments_json, is_spam, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id,
       item.fromEmail,
       item.fromName,
@@ -622,6 +679,7 @@ export class InboundInboxDO extends DurableObject<Env> {
       item.subject,
       item.bodyText,
       item.bodyHtml || '',
+      attachmentsJson,
       item.isSpam ? 1 : 0,
       item.receivedAt
     );
@@ -638,24 +696,34 @@ export class InboundInboxDO extends DurableObject<Env> {
   async listEvents(): Promise<InboundQueueItem[]> {
     const rows = this.ctx.storage.sql
       .exec(
-        `SELECT id, from_email, from_name, to_email, subject, body_text, body_html, is_spam, received_at
+        `SELECT id, from_email, from_name, to_email, subject, body_text, body_html, attachments_json, is_spam, received_at
          FROM inbound_emails
          ORDER BY received_at DESC
          LIMIT 50`
       )
       .toArray();
 
-    return rows.map((row) => ({
-      id: String(row.id || ''),
-      fromEmail: String(row.from_email || ''),
-      fromName: String(row.from_name || 'External Sender'),
-      toEmail: String(row.to_email || ''),
-      subject: String(row.subject || '(No Subject)'),
-      bodyText: String(row.body_text || ''),
-      bodyHtml: String(row.body_html || ''),
-      isSpam: Number(row.is_spam || 0) === 1,
-      receivedAt: String(row.received_at || new Date().toISOString()),
-    }));
+    return rows.map((row) => {
+      let attachments: InboundAttachmentItem[] = [];
+      try {
+        const parsedAtt = JSON.parse(String(row.attachments_json || '[]'));
+        if (Array.isArray(parsedAtt)) attachments = parsedAtt;
+      } catch {
+        attachments = [];
+      }
+      return {
+        id: String(row.id || ''),
+        fromEmail: String(row.from_email || ''),
+        fromName: String(row.from_name || 'External Sender'),
+        toEmail: String(row.to_email || ''),
+        subject: String(row.subject || '(No Subject)'),
+        bodyText: String(row.body_text || ''),
+        bodyHtml: String(row.body_html || ''),
+        attachments,
+        isSpam: Number(row.is_spam || 0) === 1,
+        receivedAt: String(row.received_at || new Date().toISOString()),
+      };
+    });
   }
 
   async ackEvents(ids: string[]): Promise<number> {
@@ -932,22 +1000,22 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
       else if (hasCloudflareEmail) chosen = 'cloudflare';
     }
 
+    const wrappedHtml = html ? wrapWorkerOutboundEmailHtml(html) : '';
+
     if (chosen === 'resend') {
       const effectiveFromEmail = env.RESEND_FROM_EMAIL?.trim() || fromEmail;
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const resendAttachments = rawAttachments
-        .filter((item): item is { filename: string; contentText: string } =>
+        .filter((item): item is { filename: string; contentText: string; mimeType?: string } =>
           Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
         )
-        .map((item) => {
-          const bytes = new TextEncoder().encode(sanitizeStr(item.contentText, 100000));
-          let bin = '';
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-          return {
-            filename: sanitizeStr(item.filename, 160),
-            content: btoa(bin),
-          };
-        });
+        .map((item) => normalizeWorkerOutboundAttachment(item))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        .map((a) => ({
+          filename: a.filename,
+          content: a.base64Content,
+          ...(a.mimeType ? { content_type: a.mimeType } : {}),
+        }));
 
       const upstream = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -960,7 +1028,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to: [to],
           subject,
           text,
-          ...(html ? { html } : {}),
+          ...(wrappedHtml ? { html: wrappedHtml } : {}),
           ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
         }),
       });
@@ -988,18 +1056,15 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
       const effectiveFromEmail = fromEmail || env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const brevoAttachments = rawAttachments
-        .filter((item): item is { filename: string; contentText: string } =>
+        .filter((item): item is { filename: string; contentText: string; mimeType?: string } =>
           Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
         )
-        .map((item) => {
-          const bytes = new TextEncoder().encode(sanitizeStr(item.contentText, 100000));
-          let bin = '';
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-          return {
-            name: sanitizeStr(item.filename, 160),
-            content: btoa(bin),
-          };
-        });
+        .map((item) => normalizeWorkerOutboundAttachment(item))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        .map((a) => ({
+          name: a.filename,
+          content: a.base64Content,
+        }));
 
       const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
@@ -1013,7 +1078,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to: [{ email: to }],
           subject,
           textContent: text || ' ',
-          ...(html ? { htmlContent: html } : {}),
+          ...(wrappedHtml ? { htmlContent: wrappedHtml } : {}),
           ...(brevoAttachments.length > 0 ? { attachment: brevoAttachments } : {}),
         }),
       });
@@ -1042,13 +1107,15 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
       const effectiveFromEmail = fromEmail || configuredCfFrom;
       const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
       const cfAttachments = rawAttachments
-        .filter((item): item is { filename: string; contentText: string } =>
+        .filter((item): item is { filename: string; contentText: string; mimeType?: string } =>
           Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
         )
-        .map((item) => ({
-          filename: sanitizeStr(item.filename, 160),
-          content: sanitizeStr(item.contentText, 50000),
-          type: 'text/plain',
+        .map((item) => normalizeWorkerOutboundAttachment(item))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        .map((a) => ({
+          filename: a.filename,
+          content: a.isBinary ? a.base64Content : a.rawText || ' ',
+          type: a.mimeType,
           disposition: 'attachment' as const,
         }));
 
@@ -1064,7 +1131,7 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           to,
           from: fromName ? { email: effectiveFromEmail, name: fromName } : effectiveFromEmail,
           subject,
-          html: html || `<div style="font-family: sans-serif; line-height: 1.5; color: #1e293b;">${escapedHtml}</div>`,
+          html: wrappedHtml || `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.6;color:#0f172a;max-width:640px;">${escapedHtml}</div>`,
           text: fullText,
           ...(cfAttachments.length > 0 ? { attachments: cfAttachments } : {}),
         });
@@ -1136,6 +1203,17 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
   const toEmail = sanitizeStr(body.toEmail || body.to, 254);
   const subject = sanitizeStr(body.subject || '(No Subject)', 240);
   const bodyText = sanitizeStr(body.bodyText || body.text || '', 50000);
+  const bodyHtml = sanitizeWorkerEmailHtml(body.bodyHtml || body.html || '');
+  const rawAtts = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+  const attachments: InboundAttachmentItem[] = rawAtts
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+    .map((a) => ({
+      filename: sanitizeStr(a.filename || 'attachment', 160) || 'attachment',
+      mimeType: sanitizeStr(a.mimeType || 'application/octet-stream', 120) || 'application/octet-stream',
+      sizeBytes: Math.max(0, Math.min(750000, Math.round(Number(a.sizeBytes || 0)))),
+      contentText: typeof a.contentText === 'string' ? a.contentText.slice(0, 740000) : '',
+      truncated: Boolean(a.truncated),
+    }));
 
   if (!EMAIL_RE.test(fromEmail) || !EMAIL_RE.test(toEmail)) {
     return Response.json({ ok: false, error: 'Valid fromEmail and toEmail are required.' }, { status: 400 });
@@ -1152,6 +1230,8 @@ async function handleInboundWebhook(request: Request, env: Env): Promise<Respons
     toEmail: toNormalized,
     subject,
     bodyText: bodyText || '(Empty message body)',
+    bodyHtml,
+    attachments,
     isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
     receivedAt: new Date().toISOString(),
   };
@@ -3203,6 +3283,7 @@ export default {
     let subject = sanitizeStr(message.headers?.get('subject') || '(No Subject)', 240);
     let bodyText = '';
     let bodyHtml = '';
+    const attachments: InboundAttachmentItem[] = [];
 
     try {
       const parsed = await PostalMime.parse(message.raw);
@@ -3225,12 +3306,58 @@ export default {
       } else if (parsed.html && parsed.html.trim()) {
         bodyText = sanitizeStr(htmlToPlainText(parsed.html), 50000);
       }
+
+      const rawAtts = Array.isArray(parsed.attachments) ? parsed.attachments : [];
+      for (const att of rawAtts) {
+        if (attachments.length >= 5) break;
+        const mimeType = sanitizeStr(att.mimeType || 'application/octet-stream', 120) || 'application/octet-stream';
+        const rawFilename = sanitizeStr(att.filename || '', 160);
+        const bytes =
+          typeof att.content === 'string'
+            ? new TextEncoder().encode(att.content)
+            : att.content instanceof ArrayBuffer
+            ? new Uint8Array(att.content)
+            : new Uint8Array(att.content);
+
+        // Skip anonymous inline CID spacers/tracking images without filenames
+        if (!rawFilename && att.disposition === 'inline' && bytes.length < 2048) {
+          continue;
+        }
+        const filename = rawFilename || `attachment-${attachments.length + 1}`;
+        const sizeBytes = bytes.length;
+        const isPlainText =
+          mimeType.startsWith('text/') ||
+          mimeType === 'application/json' ||
+          /\.(txt|md|csv|json|log)$/i.test(filename);
+
+        let contentText = '';
+        let truncated = false;
+        if (isPlainText && sizeBytes <= 720000) {
+          contentText = new TextDecoder().decode(bytes).slice(0, 740000);
+        } else if (sizeBytes <= 520000) {
+          contentText = `data:${mimeType};base64,${bytesToBase64(bytes)}`;
+        } else {
+          truncated = true;
+          contentText = `Inbound attachment "${filename}" (${Math.max(1, Math.round(sizeBytes / 1024))} KB, ${mimeType}) exceeded the 520 KB inline mail storage cap.`;
+        }
+
+        attachments.push({
+          filename,
+          mimeType,
+          sizeBytes: Math.min(750000, sizeBytes),
+          contentText,
+          truncated,
+        });
+      }
     } catch (parseErr) {
       console.error('PostalMime parse error:', parseErr);
     }
 
     if (!bodyText) {
-      bodyText = `(Inbound message received from ${fromEmail || 'unknown sender'})`;
+      bodyText =
+        attachments.length > 0
+          ? `(Inbound message with ${attachments.length} attachment${attachments.length > 1 ? 's' : ''} from ${fromEmail || 'sender'})`
+          : `(Inbound message received from ${fromEmail || 'unknown sender'})`;
     }
 
     const registry = getRegistryStub(env);
@@ -3246,6 +3373,7 @@ export default {
         subject: subject || '(No Subject)',
         bodyText,
         bodyHtml,
+        attachments,
         isSpam: detectInboundSpam(message.headers, subject),
         receivedAt: new Date().toISOString(),
       });

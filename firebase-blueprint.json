@@ -632,7 +632,7 @@
         },
         "contentText": {
           "type": "string",
-          "maxLength": 200000
+          "maxLength": 750000
         },
         "isPublic": {
           "type": "boolean"
@@ -692,7 +692,7 @@
         },
         "contentText": {
           "type": "string",
-          "maxLength": 200000
+          "maxLength": 750000
         },
         "isActive": {
           "type": "boolean"

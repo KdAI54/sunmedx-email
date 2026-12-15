@@ -2,9 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   Clock,
-  Copy,
   Download,
-  ExternalLink,
   Inbox,
   MailOpen,
   Paperclip,
@@ -18,7 +16,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { extractSafeActionLinks, parseTextWithLinks, sanitizeEmailHtml } from '../lib/htmlSanitizer';
+import { parseTextWithLinks, sanitizeEmailHtml } from '../lib/htmlSanitizer';
 import { formatTimestamp } from '../lib/validators';
 import {
   callAiMailAssist,
@@ -287,14 +285,24 @@ export const MailView: React.FC<MailViewProps> = ({
   const handleDownloadDriveAttachment = (driveId: string, fallbackName: string) => {
     const file = driveFiles.find((f) => f.id === driveId);
     if (!file) {
-      onNotify('info', `Attachment ${fallbackName} is stored in Drive.`);
+      onNotify('info', `Attachment "${fallbackName}" was delivered without an inline Drive copy.`);
       return;
     }
-    const blob = new Blob([file.contentText], { type: file.mimeType || 'text/plain' });
+    let blob: Blob;
+    const dataMatch = file.contentText.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/);
+    if (dataMatch) {
+      const cleanB64 = dataMatch[2].replace(/\s+/g, '');
+      const bin = atob(cleanB64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type: dataMatch[1] || file.mimeType || 'application/octet-stream' });
+    } else {
+      blob = new Blob([file.contentText], { type: file.mimeType || 'text/plain;charset=utf-8' });
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = file.name;
+    a.download = file.name || fallbackName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -930,85 +938,35 @@ export const MailView: React.FC<MailViewProps> = ({
                 )}
 
                 {selectedMessage.attachmentNames.length > 0 && (
-                  <div className={`mt-4 p-3 border rounded-lg space-y-1.5 ${subBarClass}`}>
+                  <div className={`mt-4 p-3 border rounded-lg space-y-2 ${subBarClass}`}>
                     <div className="flex items-center gap-1.5 text-xs font-medium">
                       <Paperclip className="w-3.5 h-3.5" />
-                      <span>Drive Attachments</span>
+                      <span>Attachments ({selectedMessage.attachmentNames.length})</span>
                     </div>
-                    <div className="flex flex-wrap gap-3">
+                    <div className="flex flex-wrap gap-2">
                       {selectedMessage.attachmentNames.map((name, idx) => {
                         const driveId = selectedMessage.attachmentDriveIds[idx] || '';
+                        const matchedDrive = driveFiles.find((f) => f.id === driveId);
                         return (
                           <button
                             key={`${name}-${idx}`}
                             type="button"
                             onClick={() => handleDownloadDriveAttachment(driveId, name)}
-                            className="inline-flex items-center gap-1.5 text-xs text-[#211D70] dark:text-[#F8C72E] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#211D70] dark:text-[#F8C72E] hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>{name}</span>
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate max-w-[220px]">{name}</span>
+                            {matchedDrive && (
+                              <span className="text-[10px] opacity-60 font-mono tabular-nums">
+                                ({Math.max(1, Math.round((matchedDrive.sizeBytes || 0) / 1024))} KB)
+                              </span>
+                            )}
                           </button>
                         );
                       })}
                     </div>
                   </div>
                 )}
-
-                {selectedMessage.folder !== 'spam' &&
-                  selectedMessage.folder !== 'trash' &&
-                  (() => {
-                    const actionLinks = extractSafeActionLinks(
-                      selectedMessage.bodyText,
-                      selectedMessage.bodyHtml
-                    );
-                    if (actionLinks.length === 0) return null;
-                    return (
-                      <div className={`mt-4 p-3 border rounded-lg space-y-2 ${subBarClass}`}>
-                        <div className="text-[11px] font-semibold uppercase tracking-wide opacity-75">
-                          Actionable Links Detected
-                        </div>
-                        <div className="flex flex-col gap-1.5">
-                          {actionLinks.map((lnk) => (
-                            <div
-                              key={lnk.url}
-                              className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1.5"
-                            >
-                              <a
-                                href={lnk.url}
-                                target="_blank"
-                                rel="noopener noreferrer nofollow"
-                                className="font-mono text-teal-700 dark:text-teal-300 hover:underline truncate max-w-md"
-                              >
-                                {lnk.label}
-                              </a>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await navigator.clipboard.writeText(lnk.url);
-                                    onNotify('info', 'Copied link to clipboard.');
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-200 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>Copy</span>
-                                </button>
-                                <a
-                                  href={lnk.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer nofollow"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#211D70] hover:bg-[#2F3A95] rounded"
-                                >
-                                  <span>Open Link</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
 
                 {selectedMessage.bodyHtml && (
                   <div className="mt-4 flex items-center justify-end text-[11px]">

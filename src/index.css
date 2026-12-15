@@ -92,6 +92,52 @@
   font-size: 0.8125rem;
 }
 
+.mail-html-body hr {
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+  margin: 1rem 0;
+}
+
+.dark .mail-html-body hr {
+  border-top-color: #334155;
+}
+
+.mail-html-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.875rem;
+}
+
+.mail-html-body th,
+.mail-html-body td {
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.dark .mail-html-body th,
+.dark .mail-html-body td {
+  border-bottom-color: #1e293b;
+}
+
+.mail-html-body th {
+  font-weight: 600;
+  color: #475569;
+  width: 34%;
+}
+
+.dark .mail-html-body th {
+  color: #94a3b8;
+}
+
+.compose-rich-editor:empty::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

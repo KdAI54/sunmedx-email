@@ -90,8 +90,8 @@ export const DriveView: React.FC<DriveViewProps> = ({
   const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 180_000) {
-      onNotify('error', 'For lightweight Cloud Drive preview, files must be 180 KB or smaller.');
+    if (file.size > 520_000) {
+      onNotify('error', 'For lightweight Cloud Drive storage, files must be 520 KB or smaller.');
       return;
     }
     setNewName(file.name.slice(0, LIMITS.FILE_NAME_MAX));

@@ -52,11 +52,12 @@ import {
   OperationType,
 } from './lib/firebase';
 import { getPlanDefinition } from './lib/plans';
-import { randomId } from './lib/validators';
+import { LIMITS, randomId } from './lib/validators';
 import {
   claimApprovedEnquiryOnLogin,
   claimSharedMailboxRoute,
   confirmUnifiedBillingPayment,
+  createDriveFile,
   createMailMessage,
   DEFAULT_GATEWAY_CATALOG,
   ensureSubscriptionDoc,
@@ -765,6 +766,13 @@ function SunmedxWorkspace() {
             subject: string;
             bodyText: string;
             bodyHtml?: string;
+            attachments?: Array<{
+              filename: string;
+              mimeType: string;
+              sizeBytes: number;
+              contentText: string;
+              truncated?: boolean;
+            }>;
             isSpam?: boolean;
           }>;
         };
@@ -782,6 +790,30 @@ function SunmedxWorkspace() {
         for (const evt of queue) {
           syncedInboundIdsRef.current.add(evt.id);
           const isMarkedSpam = Boolean(evt.isSpam) || /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
+          const attachmentNames: string[] = [];
+          const attachmentDriveIds: string[] = [];
+          const incomingAtts = Array.isArray(evt.attachments) ? evt.attachments.slice(0, 5) : [];
+          for (const att of incomingAtts) {
+            if (!att?.filename) continue;
+            const safeName = att.filename.slice(0, LIMITS.FILE_NAME_MAX);
+            attachmentNames.push(safeName);
+            const fallbackNote = `Attachment "${safeName}" (${Math.max(1, Math.round((att.sizeBytes || 0) / 1024))} KB) exceeded inline preview storage limits.`;
+            const contentText = (att.contentText || fallbackNote).slice(0, LIMITS.FILE_CONTENT_MAX);
+            try {
+              const driveId = await createDriveFile(profile.uid, {
+                name: safeName,
+                folder: 'Mail Attachments',
+                mimeType: (att.mimeType || 'application/octet-stream').slice(0, LIMITS.MIME_MAX),
+                sizeBytes: Math.min(LIMITS.FILE_BYTES_MAX, Math.max(0, Number(att.sizeBytes || contentText.length))),
+                contentText,
+                isPublic: false,
+              });
+              attachmentDriveIds.push(driveId);
+            } catch {
+              // Keep attachmentName recorded even if Drive save fails
+            }
+          }
+
           await createMailMessage(profile.uid, {
             folder: isMarkedSpam ? 'spam' : 'inbox',
             threadId: randomId('thr'),
@@ -795,8 +827,8 @@ function SunmedxWorkspace() {
             isRead: false,
             isStarred: false,
             deliveryStatus: 'received',
-            attachmentNames: [],
-            attachmentDriveIds: [],
+            attachmentNames,
+            attachmentDriveIds,
           });
           await recordDeliveryLog(profile.uid, {
             provider: 'cloudflare_inbound',
@@ -1320,8 +1352,16 @@ function SunmedxWorkspace() {
           initialSubject={composeState.initialSubject}
           initialBodyText={composeState.initialBodyText}
           initialBodyHtml={composeState.initialBodyHtml}
-          onProfileSignatureSaved={(signatureHtml) =>
-            setProfile((prev) => (prev ? { ...prev, signatureHtml } : prev))
+          onProfileSignatureSaved={(signatureHtml, displayName) =>
+            setProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    signatureHtml,
+                    ...(displayName ? { displayName } : {}),
+                  }
+                : prev
+            )
           }
           onClose={() => setComposeState({ open: false })}
           onNotify={notify}

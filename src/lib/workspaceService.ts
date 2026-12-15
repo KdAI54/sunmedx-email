@@ -967,7 +967,7 @@ export async function dispatchMailViaApi(params: {
   subject: string;
   text: string;
   html?: string;
-  attachments?: Array<{ filename: string; contentText: string }>;
+  attachments?: Array<{ filename: string; contentText: string; mimeType?: string }>;
 }): Promise<{
   ok: boolean;
   mode?: 'live' | 'sandbox';
@@ -1873,6 +1873,7 @@ export async function confirmBookingDepositPayment(params: {
 export async function updateUserWorkspacePrefs(
   uid: string,
   prefs: {
+    displayName?: string;
     themeMode?: InboxThemeMode;
     density?: InboxDensity;
     customLabels?: string[];
@@ -1884,6 +1885,10 @@ export async function updateUserWorkspacePrefs(
     const payload: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
+    if (prefs.displayName !== undefined) {
+      const cleanName = clampStr(prefs.displayName, LIMITS.NAME_MAX);
+      if (cleanName) payload.displayName = cleanName;
+    }
     if (prefs.themeMode !== undefined) {
       payload.themeMode = prefs.themeMode;
     }

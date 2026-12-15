@@ -24,6 +24,17 @@ const ALLOWED_TAGS = new Set([
   'a',
   'div',
   'span',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'td',
+  'th',
+  'caption',
+  'dl',
+  'dt',
+  'dd',
 ]);
 
 const URL_ATTR_TAGS = new Set(['a']);
@@ -85,6 +96,12 @@ export function sanitizeEmailHtml(rawHtml: string, maxLen = 100000): string {
         safeEl.setAttribute('target', '_blank');
       }
     }
+    if (tag === 'td' || tag === 'th') {
+      const colspan = el.getAttribute('colspan');
+      const rowspan = el.getAttribute('rowspan');
+      if (colspan && /^\d{1,2}$/.test(colspan.trim())) safeEl.setAttribute('colspan', colspan.trim());
+      if (rowspan && /^\d{1,2}$/.test(rowspan.trim())) safeEl.setAttribute('rowspan', rowspan.trim());
+    }
     safeEl.appendChild(childrenFragment);
     return safeEl;
   };
@@ -102,7 +119,8 @@ export function htmlToPlainText(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<\s*(br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<\s*\/(td|th)\b[^>]*>/gi, '  ')
+    .replace(/<\s*(br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/dd|\/dt)\b[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -111,6 +129,7 @@ export function htmlToPlainText(html: string): string {
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{3,}/g, '  ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -226,17 +245,25 @@ export function extractSafeActionLinks(
   return results;
 }
 
-export function plainTextToSafeHtml(text: string): string {
+export function plainTextToSafeHtml(
+  text: string,
+  options: { linkifyUrls?: boolean; linkifyEmails?: boolean } = {}
+): string {
+  const { linkifyUrls = false, linkifyEmails = false } = options;
   if (!text.trim()) return '';
   return text
     .split(/\n{2,}/)
+    .filter((para) => para.trim().length > 0)
     .map((para) => {
+      if (!linkifyUrls && !linkifyEmails) {
+        return `<p>${escapeHtml(para).replace(/\n/g, '<br />')}</p>`;
+      }
       const htmlPara = parseTextWithLinks(para)
         .map((seg) => {
-          if (seg.type === 'url' && seg.href) {
+          if (linkifyUrls && seg.type === 'url' && seg.href) {
             return `<a href="${escapeHtml(seg.href)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(seg.value)}</a>`;
           }
-          if (seg.type === 'email' && seg.href) {
+          if (linkifyEmails && seg.type === 'email' && seg.href) {
             return `<a href="${escapeHtml(seg.href)}">${escapeHtml(seg.value)}</a>`;
           }
           return escapeHtml(seg.value);

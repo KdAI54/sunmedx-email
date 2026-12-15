@@ -70,6 +70,14 @@ function getDevFirebaseConfig() {
   return { apiKey, projectId, appId, authDomain, storageBucket, messagingSenderId, firestoreDatabaseId };
 }
 
+interface InboundAttachmentItem {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  contentText: string;
+  truncated?: boolean;
+}
+
 interface InboundWebhookEvent {
   id: string;
   fromEmail: string;
@@ -78,6 +86,7 @@ interface InboundWebhookEvent {
   subject: string;
   bodyText: string;
   bodyHtml?: string;
+  attachments?: InboundAttachmentItem[];
   isSpam?: boolean;
   receivedAt: string;
 }
@@ -368,6 +377,37 @@ function sanitizeServerEmailHtml(rawHtml: unknown): string {
     .slice(0, 100000);
 }
 
+function wrapOutboundEmailHtml(cleanHtml: string): string {
+  if (!cleanHtml) return '';
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.65;color:#0f172a;max-width:640px;">${cleanHtml}</div>`;
+}
+
+function normalizeDevOutboundAttachment(item: {
+  filename: string;
+  contentText?: string;
+  mimeType?: string;
+}): { filename: string; base64Content: string; mimeType: string } | null {
+  const filename = sanitizeStr(item.filename, 160);
+  if (!filename) return null;
+  const raw = typeof item.contentText === 'string' ? item.contentText.slice(0, 5_500_000) : '';
+  const dataMatch = raw.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (dataMatch) {
+    const cleanB64 = dataMatch[2].replace(/\s+/g, '');
+    if (!cleanB64) return null;
+    return {
+      filename,
+      base64Content: cleanB64,
+      mimeType: sanitizeStr(dataMatch[1] || item.mimeType || 'application/octet-stream', 120),
+    };
+  }
+  const textBuf = Buffer.from(raw || ' ', 'utf8');
+  return {
+    filename,
+    base64Content: textBuf.toString('base64'),
+    mimeType: sanitizeStr(item.mimeType || 'text/plain; charset=utf-8', 120),
+  };
+}
+
 function getPayPalApiBase(): string {
   return (process.env.PAYPAL_MODE || 'sandbox').trim().toLowerCase() === 'live'
     ? 'https://api-m.paypal.com'
@@ -643,7 +683,7 @@ async function createServer() {
     res.json({ received: true });
   });
 
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.post('/api/webhooks/paypal', async (req: Request, res: Response) => {
     const webhookId = process.env.PAYPAL_WEBHOOK_ID?.trim() || '';
@@ -1941,16 +1981,21 @@ async function createServer() {
         else if (brevoKey) chosen = 'brevo';
       }
 
+      const wrappedHtml = html ? wrapOutboundEmailHtml(html) : '';
+
       if (chosen === 'resend') {
         const effectiveFromEmail = process.env.RESEND_FROM_EMAIL?.trim() || fromEmail;
         const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
         const resendAttachments = rawAttachments
-          .filter((item): item is { filename: string; contentText: string } =>
+          .filter((item): item is { filename: string; contentText: string; mimeType?: string } =>
             Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
           )
-          .map((item) => ({
-            filename: sanitizeStr(item.filename, 160),
-            content: Buffer.from(sanitizeStr(item.contentText, 100000), 'utf8').toString('base64'),
+          .map((item) => normalizeDevOutboundAttachment(item))
+          .filter((a): a is NonNullable<typeof a> => Boolean(a))
+          .map((a) => ({
+            filename: a.filename,
+            content: a.base64Content,
+            ...(a.mimeType ? { content_type: a.mimeType } : {}),
           }));
 
         const upstream = await fetch('https://api.resend.com/emails', {
@@ -1964,7 +2009,7 @@ async function createServer() {
             to: [to],
             subject,
             text,
-            ...(html ? { html } : {}),
+            ...(wrappedHtml ? { html: wrappedHtml } : {}),
             ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
           }),
         });
@@ -1993,12 +2038,14 @@ async function createServer() {
         const effectiveFromEmail = fromEmail || process.env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
         const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
         const brevoAttachments = rawAttachments
-          .filter((item): item is { filename: string; contentText: string } =>
+          .filter((item): item is { filename: string; contentText: string; mimeType?: string } =>
             Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).filename === 'string')
           )
-          .map((item) => ({
-            name: sanitizeStr(item.filename, 160),
-            content: Buffer.from(sanitizeStr(item.contentText, 100000), 'utf8').toString('base64'),
+          .map((item) => normalizeDevOutboundAttachment(item))
+          .filter((a): a is NonNullable<typeof a> => Boolean(a))
+          .map((a) => ({
+            name: a.filename,
+            content: a.base64Content,
           }));
 
         const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -2013,7 +2060,7 @@ async function createServer() {
             to: [{ email: to }],
             subject,
             textContent: text || ' ',
-            ...(html ? { htmlContent: html } : {}),
+            ...(wrappedHtml ? { htmlContent: wrappedHtml } : {}),
             ...(brevoAttachments.length > 0 ? { attachment: brevoAttachments } : {}),
           }),
         });
@@ -2454,6 +2501,16 @@ async function createServer() {
     const subject = sanitizeStr(body.subject || '(No Subject)', 240);
     const bodyText = sanitizeStr(body.bodyText || body.text || '', 50000);
     const bodyHtml = sanitizeServerEmailHtml(body.bodyHtml || body.html || '');
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+    const attachments: InboundAttachmentItem[] = rawAttachments
+      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+      .map((a) => ({
+        filename: sanitizeStr(a.filename || 'attachment', 160) || 'attachment',
+        mimeType: sanitizeStr(a.mimeType || 'application/octet-stream', 120) || 'application/octet-stream',
+        sizeBytes: Math.max(0, Math.min(750000, Math.round(Number(a.sizeBytes || 0)))),
+        contentText: typeof a.contentText === 'string' ? a.contentText.slice(0, 740000) : '',
+        truncated: Boolean(a.truncated),
+      }));
 
     if (!EMAIL_RE.test(fromEmail) || !EMAIL_RE.test(toEmail)) {
       res.status(400).json({ ok: false, error: 'Valid fromEmail and toEmail are required.' });
@@ -2468,6 +2525,7 @@ async function createServer() {
       subject,
       bodyText,
       bodyHtml,
+      attachments,
       isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
       receivedAt: new Date().toISOString(),
     };
