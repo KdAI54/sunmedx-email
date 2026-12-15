@@ -764,6 +764,7 @@ function SunmedxWorkspace() {
             toEmail: string;
             subject: string;
             bodyText: string;
+            bodyHtml?: string;
             isSpam?: boolean;
           }>;
         };
@@ -790,6 +791,7 @@ function SunmedxWorkspace() {
             subject: evt.subject,
             snippet: evt.bodyText.replace(/\s+/g, ' '),
             bodyText: evt.bodyText,
+            bodyHtml: evt.bodyHtml || '',
             isRead: false,
             isStarred: false,
             deliveryStatus: 'received',

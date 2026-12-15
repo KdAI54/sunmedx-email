@@ -124,10 +124,126 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export interface TextLinkSegment {
+  type: 'text' | 'url' | 'email';
+  value: string;
+  href?: string;
+}
+
+const TOKEN_LINK_RE = /(https?:\/\/[^\s<>"'`]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/gi;
+
+function trimTrailingPunctuation(raw: string): { clean: string; trailing: string } {
+  let clean = raw;
+  let trailing = '';
+  while (clean.length > 0 && /[.,;:!?'"\])]/.test(clean[clean.length - 1])) {
+    const last = clean[clean.length - 1];
+    if (last === ')' && (clean.match(/\(/g)?.length || 0) >= (clean.match(/\)/g)?.length || 0)) {
+      break;
+    }
+    trailing = last + trailing;
+    clean = clean.slice(0, -1);
+  }
+  return { clean, trailing };
+}
+
+export function parseTextWithLinks(text: string): TextLinkSegment[] {
+  if (!text) return [];
+  const segments: TextLinkSegment[] = [];
+  let lastIndex = 0;
+  TOKEN_LINK_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = TOKEN_LINK_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ type: 'text', value: text.slice(lastIndex, match.index) });
+    }
+    const rawToken = match[0];
+    const { clean, trailing } = trimTrailingPunctuation(rawToken);
+    if (/^https?:\/\//i.test(clean) && isSafeHref(clean)) {
+      segments.push({ type: 'url', value: clean, href: clean });
+    } else if (/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(clean)) {
+      segments.push({ type: 'email', value: clean, href: `mailto:${clean}` });
+    } else {
+      segments.push({ type: 'text', value: clean });
+    }
+    if (trailing) {
+      segments.push({ type: 'text', value: trailing });
+    }
+    lastIndex = match.index + rawToken.length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ type: 'text', value: text.slice(lastIndex) });
+  }
+  return segments;
+}
+
+export function extractSafeActionLinks(
+  bodyText: string,
+  bodyHtml?: string
+): Array<{ label: string; url: string }> {
+  const seen = new Set<string>();
+  const results: Array<{ label: string; url: string }> = [];
+
+  const pushUrl = (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!/^https?:\/\//i.test(trimmed) || !isSafeHref(trimmed) || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    try {
+      const parsed = new URL(trimmed);
+      const pathPreview =
+        parsed.pathname && parsed.pathname !== '/'
+          ? `${parsed.pathname.slice(0, 28)}${parsed.pathname.length > 28 ? '...' : ''}`
+          : '';
+      results.push({
+        label: `${parsed.hostname}${pathPreview}`,
+        url: trimmed,
+      });
+    } catch {
+      // Ignore malformed URL
+    }
+  };
+
+  if (bodyHtml && typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(bodyHtml, 'text/html');
+      for (const anchor of Array.from(doc.querySelectorAll('a[href]'))) {
+        pushUrl(anchor.getAttribute('href') || '');
+        if (results.length >= 4) return results;
+      }
+    } catch {
+      // Ignore HTML parse errors
+    }
+  }
+
+  for (const seg of parseTextWithLinks(bodyText || '')) {
+    if (seg.type === 'url' && seg.href) {
+      pushUrl(seg.href);
+      if (results.length >= 4) break;
+    }
+  }
+
+  return results;
+}
+
 export function plainTextToSafeHtml(text: string): string {
   if (!text.trim()) return '';
   return text
     .split(/\n{2,}/)
-    .map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br />')}</p>`)
+    .map((para) => {
+      const htmlPara = parseTextWithLinks(para)
+        .map((seg) => {
+          if (seg.type === 'url' && seg.href) {
+            return `<a href="${escapeHtml(seg.href)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(seg.value)}</a>`;
+          }
+          if (seg.type === 'email' && seg.href) {
+            return `<a href="${escapeHtml(seg.href)}">${escapeHtml(seg.value)}</a>`;
+          }
+          return escapeHtml(seg.value);
+        })
+        .join('')
+        .replace(/\n/g, '<br />');
+      return `<p>${htmlPara}</p>`;
+    })
     .join('');
 }

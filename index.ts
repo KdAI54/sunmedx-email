@@ -45,6 +45,7 @@ export interface InboundQueueItem {
   toEmail: string;
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   isSpam: boolean;
   receivedAt: string;
 }
@@ -547,6 +548,7 @@ export class InboundInboxDO extends DurableObject<Env> {
           to_email TEXT NOT NULL,
           subject TEXT NOT NULL,
           body_text TEXT NOT NULL,
+          body_html TEXT NOT NULL DEFAULT '',
           is_spam INTEGER NOT NULL DEFAULT 0,
           received_at TEXT NOT NULL
         );
@@ -591,6 +593,7 @@ export class InboundInboxDO extends DurableObject<Env> {
         );
       `);
       const upgradeCols = [
+        `ALTER TABLE inbound_emails ADD COLUMN body_html TEXT NOT NULL DEFAULT ''`,
         `ALTER TABLE billing_ledger ADD COLUMN gateway_provider TEXT NOT NULL DEFAULT 'none'`,
         `ALTER TABLE billing_ledger ADD COLUMN billing_currency TEXT NOT NULL DEFAULT 'INR'`,
         `ALTER TABLE billing_ledger ADD COLUMN stripe_customer_id TEXT NOT NULL DEFAULT ''`,
@@ -610,14 +613,15 @@ export class InboundInboxDO extends DurableObject<Env> {
 
   async enqueueEmail(item: InboundQueueItem): Promise<void> {
     this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO inbound_emails (id, from_email, from_name, to_email, subject, body_text, is_spam, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO inbound_emails (id, from_email, from_name, to_email, subject, body_text, body_html, is_spam, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id,
       item.fromEmail,
       item.fromName,
       item.toEmail,
       item.subject,
       item.bodyText,
+      item.bodyHtml || '',
       item.isSpam ? 1 : 0,
       item.receivedAt
     );
@@ -634,7 +638,7 @@ export class InboundInboxDO extends DurableObject<Env> {
   async listEvents(): Promise<InboundQueueItem[]> {
     const rows = this.ctx.storage.sql
       .exec(
-        `SELECT id, from_email, from_name, to_email, subject, body_text, is_spam, received_at
+        `SELECT id, from_email, from_name, to_email, subject, body_text, body_html, is_spam, received_at
          FROM inbound_emails
          ORDER BY received_at DESC
          LIMIT 50`
@@ -648,6 +652,7 @@ export class InboundInboxDO extends DurableObject<Env> {
       toEmail: String(row.to_email || ''),
       subject: String(row.subject || '(No Subject)'),
       bodyText: String(row.body_text || ''),
+      bodyHtml: String(row.body_html || ''),
       isSpam: Number(row.is_spam || 0) === 1,
       receivedAt: String(row.received_at || new Date().toISOString()),
     }));
@@ -3197,6 +3202,7 @@ export default {
     const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'alerts@mail.sunmedx.sbs';
     let subject = sanitizeStr(message.headers?.get('subject') || '(No Subject)', 240);
     let bodyText = '';
+    let bodyHtml = '';
 
     try {
       const parsed = await PostalMime.parse(message.raw);
@@ -3210,6 +3216,9 @@ export default {
       }
       if (parsed.subject) {
         subject = sanitizeStr(parsed.subject, 240);
+      }
+      if (parsed.html && parsed.html.trim()) {
+        bodyHtml = sanitizeWorkerEmailHtml(parsed.html);
       }
       if (parsed.text && parsed.text.trim()) {
         bodyText = sanitizeStr(parsed.text, 50000);
@@ -3236,6 +3245,7 @@ export default {
         toEmail,
         subject: subject || '(No Subject)',
         bodyText,
+        bodyHtml,
         isSpam: detectInboundSpam(message.headers, subject),
         receivedAt: new Date().toISOString(),
       });

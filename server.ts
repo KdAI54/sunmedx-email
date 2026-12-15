@@ -77,6 +77,7 @@ interface InboundWebhookEvent {
   toEmail: string;
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   isSpam?: boolean;
   receivedAt: string;
 }
@@ -2452,6 +2453,7 @@ async function createServer() {
     const toEmail = normalizeEmailAddress(sanitizeStr(body.toEmail || body.to, 254));
     const subject = sanitizeStr(body.subject || '(No Subject)', 240);
     const bodyText = sanitizeStr(body.bodyText || body.text || '', 50000);
+    const bodyHtml = sanitizeServerEmailHtml(body.bodyHtml || body.html || '');
 
     if (!EMAIL_RE.test(fromEmail) || !EMAIL_RE.test(toEmail)) {
       res.status(400).json({ ok: false, error: 'Valid fromEmail and toEmail are required.' });
@@ -2465,6 +2467,7 @@ async function createServer() {
       toEmail,
       subject,
       bodyText,
+      bodyHtml,
       isSpam: /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(subject),
       receivedAt: new Date().toISOString(),
     };

@@ -2,7 +2,9 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   Clock,
+  Copy,
   Download,
+  ExternalLink,
   Inbox,
   MailOpen,
   Paperclip,
@@ -16,7 +18,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { sanitizeEmailHtml } from '../lib/htmlSanitizer';
+import { extractSafeActionLinks, parseTextWithLinks, sanitizeEmailHtml } from '../lib/htmlSanitizer';
 import { formatTimestamp } from '../lib/validators';
 import {
   callAiMailAssist,
@@ -952,6 +954,62 @@ export const MailView: React.FC<MailViewProps> = ({
                   </div>
                 )}
 
+                {selectedMessage.folder !== 'spam' &&
+                  selectedMessage.folder !== 'trash' &&
+                  (() => {
+                    const actionLinks = extractSafeActionLinks(
+                      selectedMessage.bodyText,
+                      selectedMessage.bodyHtml
+                    );
+                    if (actionLinks.length === 0) return null;
+                    return (
+                      <div className={`mt-4 p-3 border rounded-lg space-y-2 ${subBarClass}`}>
+                        <div className="text-[11px] font-semibold uppercase tracking-wide opacity-75">
+                          Actionable Links Detected
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          {actionLinks.map((lnk) => (
+                            <div
+                              key={lnk.url}
+                              className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1.5"
+                            >
+                              <a
+                                href={lnk.url}
+                                target="_blank"
+                                rel="noopener noreferrer nofollow"
+                                className="font-mono text-teal-700 dark:text-teal-300 hover:underline truncate max-w-md"
+                              >
+                                {lnk.label}
+                              </a>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await navigator.clipboard.writeText(lnk.url);
+                                    onNotify('info', 'Copied link to clipboard.');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-200 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </button>
+                                <a
+                                  href={lnk.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer nofollow"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#211D70] hover:bg-[#2F3A95] rounded"
+                                >
+                                  <span>Open Link</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                 {selectedMessage.bodyHtml && (
                   <div className="mt-4 flex items-center justify-end text-[11px]">
                     <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
@@ -985,8 +1043,30 @@ export const MailView: React.FC<MailViewProps> = ({
                     }}
                   />
                 ) : (
-                  <div className="mt-4 text-sm leading-relaxed whitespace-pre-wrap">
-                    {selectedMessage.bodyText}
+                  <div className="mt-4 text-sm leading-relaxed whitespace-pre-wrap break-words">
+                    {parseTextWithLinks(selectedMessage.bodyText).map((seg, idx) =>
+                      seg.type === 'url' && seg.href ? (
+                        <a
+                          key={idx}
+                          href={seg.href}
+                          target="_blank"
+                          rel="noopener noreferrer nofollow"
+                          className="text-teal-700 dark:text-teal-300 underline underline-offset-2 break-all hover:opacity-80"
+                        >
+                          {seg.value}
+                        </a>
+                      ) : seg.type === 'email' && seg.href ? (
+                        <a
+                          key={idx}
+                          href={seg.href}
+                          className="text-[#211D70] dark:text-[#F8C72E] underline underline-offset-2 hover:opacity-80"
+                        >
+                          {seg.value}
+                        </a>
+                      ) : (
+                        <React.Fragment key={idx}>{seg.value}</React.Fragment>
+                      )
+                    )}
                   </div>
                 )}
               </>
