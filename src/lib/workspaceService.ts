@@ -333,24 +333,74 @@ export async function recordDeliveryLog(
   }
 }
 
+export interface BrevoEventItem {
+  event: string;
+  email: string;
+  subject: string;
+  messageId: string;
+  date: string;
+  from: string;
+  reason?: string;
+  tag?: string;
+}
+
+export interface DeliverabilityCheckResult {
+  ok: boolean;
+  domain: string;
+  error?: string;
+  dns?: {
+    spfRecord: string;
+    hasBrevoSpf: boolean;
+    hasCloudflareSpf: boolean;
+    hasBrevoCode: boolean;
+    hasBrevoDkim1: boolean;
+    hasBrevoDkim2: boolean;
+    dmarcRecord: string;
+    dmarcPolicy: 'none' | 'quarantine' | 'reject' | 'unknown' | 'missing';
+    hasCloudflareMx: boolean;
+    mxRecords: string[];
+  };
+  brevo?: {
+    configured: boolean;
+    accountStatus: string;
+    domainVerified: boolean | null;
+    domainAuthenticated: boolean | null;
+    senders: Array<{ email: string; active: boolean }>;
+  };
+  issues?: string[];
+}
+
+export async function fetchBrevoEventsForRecipient(
+  recipientEmail?: string
+): Promise<{ ok: boolean; events: BrevoEventItem[]; error?: string }> {
+  const headers = await getBearerHeaders(false);
+  const qs = recipientEmail ? `?email=${encodeURIComponent(recipientEmail.trim().toLowerCase())}` : '';
+  const res = await fetch(`/api/mail/brevo-events${qs}`, { headers });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    events?: BrevoEventItem[];
+    error?: string;
+  };
+  return {
+    ok: Boolean(data.ok),
+    events: Array.isArray(data.events) ? data.events : [],
+    error: data.error,
+  };
+}
+
+export async function runDeliverabilityCheck(domain: string): Promise<DeliverabilityCheckResult> {
+  const headers = await getBearerHeaders(false);
+  const res = await fetch(`/api/mail/deliverability-check?domain=${encodeURIComponent(domain.trim().toLowerCase())}`, {
+    headers,
+  });
+  return (await res.json().catch(() => ({ ok: false, domain, error: 'Deliverability check failed.' }))) as DeliverabilityCheckResult;
+}
+
 export async function syncBrevoEventsToFirestore(
   uid: string,
   existingLogIds: Set<string>
 ): Promise<{ ok: boolean; added: number; totalFetched: number; error?: string }> {
-  const headers = await getBearerHeaders(false);
-  const res = await fetch('/api/mail/brevo-events', { headers });
-  const data = (await res.json()) as {
-    ok: boolean;
-    error?: string;
-    events?: Array<{
-      event: string;
-      email: string;
-      subject: string;
-      messageId: string;
-      date: string;
-      from: string;
-    }>;
-  };
+  const data = await fetchBrevoEventsForRecipient();
   if (!data.ok) {
     return {
       ok: false,
@@ -375,7 +425,7 @@ export async function syncBrevoEventsToFirestore(
       lowerEvent.includes('invalid') ||
       lowerEvent.includes('error')
         ? 'failed'
-        : lowerEvent.includes('deferred')
+        : lowerEvent.includes('deferred') || lowerEvent.includes('request')
         ? 'sandbox'
         : 'delivered';
 
@@ -387,7 +437,7 @@ export async function syncBrevoEventsToFirestore(
         recipient: evt.email,
         subject: evt.subject || '(Brevo Outbound Event)',
         status: mappedStatus,
-        detail: `${evt.event}${evt.date ? ` at ${evt.date}` : ''}`,
+        detail: `${evt.event}${evt.reason ? ` — ${evt.reason}` : ''}${evt.date ? ` (${evt.date})` : ''}`,
       },
       docId
     );

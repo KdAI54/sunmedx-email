@@ -1093,12 +1093,13 @@ async function handleMailSend(request: Request, env: Env): Promise<Response> {
           { status: 502 }
         );
       }
+      const messageId = typeof payload.messageId === 'string' ? payload.messageId : '';
       return Response.json({
         ok: true,
         mode: 'live',
         providerUsed: 'brevo',
-        externalId: typeof payload.messageId === 'string' ? payload.messageId : undefined,
-        detail: `Dispatched live via Brevo (${effectiveFromEmail}) to ${to}.`,
+        externalId: messageId || undefined,
+        detail: `Accepted by Brevo (${effectiveFromEmail}) for ${to}${messageId ? ` · ID: ${messageId}` : ''}.`,
       });
     }
 
@@ -1285,15 +1286,176 @@ async function handleBrevoWebhook(request: Request, env: Env): Promise<Response>
   });
 }
 
+async function queryDnsRecords(name: string, type: 'TXT' | 'MX' | 'CNAME'): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`,
+      { headers: { Accept: 'application/dns-json' } }
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as { Answer?: Array<{ type?: number; data?: string }> };
+    if (!Array.isArray(json.Answer)) return [];
+    return json.Answer.map((a) => String(a.data || '').replace(/^"|"$/g, '').replace(/"\s*"/g, '').trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function handleDeliverabilityCheck(request: Request, env: Env): Promise<Response> {
+  const authCheck = await verifyFirebaseAuth(request, env);
+  if (!authCheck.ok) {
+    return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+  }
+  if (!authCheck.emailVerified) {
+    return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
+  }
+
+  const reqUrl = new URL(request.url);
+  const domain = sanitizeStr(reqUrl.searchParams.get('domain') || 'mail.sunmedx.sbs', 120).toLowerCase();
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain)) {
+    return Response.json({ ok: false, error: 'Valid domain name required.' }, { status: 400 });
+  }
+
+  const isAdmin = await checkCallerIsAdmin(env, authCheck);
+  if (!isAdmin) {
+    const owned = await fetchUserMailboxRoutes(env, authCheck);
+    const ownsDomain = owned.some((r) => r.email.endsWith(`@${domain}`));
+    if (!ownsDomain && domain !== 'mail.sunmedx.sbs') {
+      return Response.json({ ok: false, error: 'Domain check requires ownership or admin access.' }, { status: 403 });
+    }
+  }
+
+  const [txtRoot, mxRoot, dmarcTxt, dkim1Txt, dkim2Txt, dkim1Cname, dkim2Cname] = await Promise.all([
+    queryDnsRecords(domain, 'TXT'),
+    queryDnsRecords(domain, 'MX'),
+    queryDnsRecords(`_dmarc.${domain}`, 'TXT'),
+    queryDnsRecords(`brevo1._domainkey.${domain}`, 'TXT'),
+    queryDnsRecords(`brevo2._domainkey.${domain}`, 'TXT'),
+    queryDnsRecords(`brevo1._domainkey.${domain}`, 'CNAME'),
+    queryDnsRecords(`brevo2._domainkey.${domain}`, 'CNAME'),
+  ]);
+
+  const spfRecord = txtRoot.find((t) => t.toLowerCase().startsWith('v=spf1')) || '';
+  const hasBrevoSpf = /include:spf\.brevo\.com|include:spf\.sendinblue\.com/i.test(spfRecord);
+  const hasCloudflareSpf = /include:_spf\.mx\.cloudflare\.net/i.test(spfRecord);
+  const hasBrevoCode = txtRoot.some((t) => t.toLowerCase().startsWith('brevo-code:'));
+  const dmarcRecord = dmarcTxt.find((t) => t.toLowerCase().startsWith('v=dmarc1')) || '';
+  const dmarcPolicyMatch = dmarcRecord.match(/\bp\s*=\s*(none|quarantine|reject)\b/i);
+  const dmarcPolicy = (dmarcPolicyMatch?.[1]?.toLowerCase() || (dmarcRecord ? 'unknown' : 'missing')) as
+    | 'none'
+    | 'quarantine'
+    | 'reject'
+    | 'unknown'
+    | 'missing';
+
+  const hasBrevoDkim1 = dkim1Txt.some((t) => t.includes('k=rsa')) || dkim1Cname.some((c) => c.includes('dkim.brevo.com'));
+  const hasBrevoDkim2 = dkim2Txt.some((t) => t.includes('k=rsa')) || dkim2Cname.some((c) => c.includes('dkim.brevo.com'));
+  const hasCloudflareMx = mxRoot.some((m) => m.toLowerCase().includes('mx.cloudflare.net'));
+
+  let brevoAccountStatus = 'not_checked';
+  let brevoDomainVerified: boolean | null = null;
+  let brevoDomainAuthenticated: boolean | null = null;
+  let brevoSenders: Array<{ email: string; active: boolean }> = [];
+
+  const brevoKey = env.BREVO_API_KEY?.trim() || '';
+  if (brevoKey && isAdmin) {
+    try {
+      const [domRes, sndRes, accRes] = await Promise.all([
+        fetch('https://api.brevo.com/v3/senders/domains', { headers: { 'api-key': brevoKey, Accept: 'application/json' } }),
+        fetch('https://api.brevo.com/v3/senders', { headers: { 'api-key': brevoKey, Accept: 'application/json' } }),
+        fetch('https://api.brevo.com/v3/account', { headers: { 'api-key': brevoKey, Accept: 'application/json' } }),
+      ]);
+      if (domRes.ok) {
+        const domJson = (await domRes.json()) as { domains?: Array<{ domain_name?: string; verified?: boolean; authenticated?: boolean }> };
+        const matched = (domJson.domains || []).find((d) => (d.domain_name || '').toLowerCase() === domain);
+        if (matched) {
+          brevoDomainVerified = Boolean(matched.verified);
+          brevoDomainAuthenticated = Boolean(matched.authenticated);
+        } else {
+          brevoDomainVerified = false;
+          brevoDomainAuthenticated = false;
+        }
+      }
+      if (sndRes.ok) {
+        const sndJson = (await sndRes.json()) as { senders?: Array<{ email?: string; active?: boolean }> };
+        brevoSenders = (sndJson.senders || [])
+          .filter((s) => s.email)
+          .slice(0, 20)
+          .map((s) => ({ email: String(s.email), active: Boolean(s.active) }));
+      }
+      if (accRes.ok) {
+        brevoAccountStatus = 'active';
+      } else {
+        brevoAccountStatus = `http_${accRes.status}`;
+      }
+    } catch {
+      brevoAccountStatus = 'error';
+    }
+  }
+
+  const issues: string[] = [];
+  if (!spfRecord) {
+    issues.push(`No SPF TXT record found on ${domain}. Add: v=spf1 include:spf.brevo.com include:_spf.mx.cloudflare.net ~all`);
+  } else if (!hasBrevoSpf) {
+    issues.push(
+      `SPF record on ${domain} ("${spfRecord}") is missing include:spf.brevo.com. Update it to: v=spf1 include:spf.brevo.com include:_spf.mx.cloudflare.net ~all`
+    );
+  }
+  if (!hasBrevoDkim1 || !hasBrevoDkim2) {
+    issues.push(`One or both Brevo DKIM records (brevo1._domainkey / brevo2._domainkey) are missing on ${domain}.`);
+  }
+  if (dmarcPolicy === 'reject' && (!hasBrevoSpf || brevoDomainAuthenticated === false)) {
+    issues.push(
+      `_dmarc.${domain} is set to p=reject while Brevo SPF or Domain Authentication is incomplete — Gmail and major inboxes will drop or reject mail until both pass.`
+    );
+  }
+  if (brevoDomainVerified === false || brevoDomainAuthenticated === false) {
+    issues.push(`Domain ${domain} is not yet fully Verified/Authenticated inside Brevo -> Senders, Domains & Dedicated IPs -> Domains.`);
+  }
+  if (!hasCloudflareMx) {
+    issues.push(`Cloudflare Email Routing MX records are not active on ${domain}.`);
+  }
+
+  return Response.json({
+    ok: true,
+    domain,
+    dns: {
+      spfRecord,
+      hasBrevoSpf,
+      hasCloudflareSpf,
+      hasBrevoCode,
+      hasBrevoDkim1,
+      hasBrevoDkim2,
+      dmarcRecord,
+      dmarcPolicy,
+      hasCloudflareMx,
+      mxRecords: mxRoot,
+    },
+    brevo: {
+      configured: Boolean(brevoKey),
+      accountStatus: brevoAccountStatus,
+      domainVerified: brevoDomainVerified,
+      domainAuthenticated: brevoDomainAuthenticated,
+      senders: brevoSenders,
+    },
+    issues,
+  });
+}
+
 async function handleBrevoEvents(request: Request, env: Env): Promise<Response> {
   const authCheck = await verifyFirebaseAuth(request, env);
   if (!authCheck.ok) {
     return Response.json({ ok: false, error: authCheck.error, events: [] }, { status: 401 });
   }
-  const isAdmin = await checkCallerIsAdmin(env, authCheck);
-  if (!isAdmin) {
-    return Response.json({ ok: false, error: 'Admin privileges required.', events: [] }, { status: 403 });
+  if (!authCheck.emailVerified) {
+    return Response.json({ ok: false, error: 'Verified authentication required.', events: [] }, { status: 403 });
   }
+  const isAdmin = await checkCallerIsAdmin(env, authCheck);
+  const ownedRoutes = isAdmin ? [] : await fetchUserMailboxRoutes(env, authCheck);
+  if (!isAdmin && ownedRoutes.length === 0) {
+    return Response.json({ ok: false, error: 'No active mailbox routes found for this account.', events: [] }, { status: 403 });
+  }
+
   const brevoKey = env.BREVO_API_KEY?.trim() || '';
   if (!brevoKey) {
     return Response.json(
@@ -1302,7 +1464,16 @@ async function handleBrevoEvents(request: Request, env: Env): Promise<Response> 
     );
   }
   try {
-    const upstream = await fetch('https://api.brevo.com/v3/smtp/statistics/events?days=14&limit=25', {
+    const reqUrl = new URL(request.url);
+    const filterEmail = normalizeEmailAddress(sanitizeStr(reqUrl.searchParams.get('email') || '', 254));
+    const brevoApiUrl = new URL('https://api.brevo.com/v3/smtp/statistics/events');
+    brevoApiUrl.searchParams.set('days', '14');
+    brevoApiUrl.searchParams.set('limit', '35');
+    if (filterEmail && EMAIL_RE.test(filterEmail)) {
+      brevoApiUrl.searchParams.set('email', filterEmail);
+    }
+
+    const upstream = await fetch(brevoApiUrl.toString(), {
       headers: {
         'api-key': brevoKey,
         Accept: 'application/json',
@@ -1322,16 +1493,20 @@ async function handleBrevoEvents(request: Request, env: Env): Promise<Response> 
         { status: 502 }
       );
     }
-    const events = Array.isArray(payload.events)
-      ? payload.events.map((evt) => ({
-          event: sanitizeStr(evt.event || 'unknown', 40),
-          email: sanitizeStr(evt.email || '', 254),
-          subject: sanitizeStr(evt.subject || '(No Subject)', 240),
-          messageId: sanitizeStr(evt.messageId || evt['message-id'] || '', 200),
-          date: sanitizeStr(evt.date || '', 64),
-          from: sanitizeStr(evt.from || '', 254),
-        }))
-      : [];
+    const ownedSet = new Set(ownedRoutes.map((r) => r.email));
+    const rawEvents = Array.isArray(payload.events) ? payload.events : [];
+    const events = rawEvents
+      .map((evt) => ({
+        event: sanitizeStr(evt.event || 'unknown', 40),
+        email: sanitizeStr(evt.email || '', 254),
+        subject: sanitizeStr(evt.subject || '(No Subject)', 240),
+        messageId: sanitizeStr(evt.messageId || evt['message-id'] || '', 200),
+        date: sanitizeStr(evt.date || '', 64),
+        from: sanitizeStr(evt.from || '', 254),
+        reason: sanitizeStr(evt.reason || '', 400),
+        tag: sanitizeStr(evt.tag || '', 80),
+      }))
+      .filter((evt) => isAdmin || ownedSet.has(normalizeEmailAddress(evt.from)));
     return Response.json({ ok: true, events });
   } catch (err) {
     return Response.json(
@@ -3160,6 +3335,10 @@ export default {
 
     if (url.pathname === '/api/mail/brevo-events' && request.method === 'GET') {
       return handleBrevoEvents(request, env);
+    }
+
+    if (url.pathname === '/api/mail/deliverability-check' && request.method === 'GET') {
+      return handleDeliverabilityCheck(request, env);
     }
 
     if (url.pathname === '/api/webhooks/brevo' && request.method === 'POST') {

@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Archive,
+  CheckCircle2,
   Clock,
   Download,
   Inbox,
@@ -21,12 +24,16 @@ import { formatTimestamp } from '../lib/validators';
 import {
   callAiMailAssist,
   deleteMailMessagePermanently,
+  fetchBrevoEventsForRecipient,
+  runDeliverabilityCheck,
   saveMessageAiResult,
   seedStarterWorkspace,
   snoozeMailMessage,
   triageMailMessage,
   updateMessageLabels,
   updateUserWorkspacePrefs,
+  type BrevoEventItem,
+  type DeliverabilityCheckResult,
 } from '../lib/workspaceService';
 import type {
   DriveFile,
@@ -110,6 +117,13 @@ export const MailView: React.FC<MailViewProps> = ({
 
   const [aiTone, setAiTone] = useState<'concise' | 'clinical' | 'warm'>('concise');
   const [aiBusyTask, setAiBusyTask] = useState<'summarize' | 'draft_reply' | 'triage' | null>(null);
+  const [checkingDeliveryId, setCheckingDeliveryId] = useState<string | null>(null);
+  const [deliveryReport, setDeliveryReport] = useState<{
+    messageId: string;
+    events: BrevoEventItem[];
+    diag: DeliverabilityCheckResult | null;
+    error?: string;
+  } | null>(null);
 
   const themeMode: InboxThemeMode = profile.themeMode || 'light';
   const density: InboxDensity = profile.density || 'comfortable';
@@ -258,6 +272,40 @@ export const MailView: React.FC<MailViewProps> = ({
       onNotify('error', err instanceof Error ? err.message : 'Unable to run Gemini AI Copilot.');
     } finally {
       setAiBusyTask(null);
+    }
+  };
+
+  const handleCheckMessageDelivery = async (msg: MailMessage) => {
+    setCheckingDeliveryId(msg.id);
+    try {
+      const senderDomain = msg.fromEmail.split('@')[1] || profile.activeDomain || 'mail.sunmedx.sbs';
+      const [evRes, diagRes] = await Promise.all([
+        fetchBrevoEventsForRecipient(msg.toEmail),
+        runDeliverabilityCheck(senderDomain).catch(() => null),
+      ]);
+      const targetSubject = msg.subject.trim().toLowerCase();
+      const matchingEvents = evRes.events.filter((ev) => {
+        const sameRecipient = ev.email.trim().toLowerCase() === msg.toEmail.trim().toLowerCase();
+        if (!sameRecipient) return false;
+        if (!targetSubject) return true;
+        const evSubj = ev.subject.trim().toLowerCase();
+        return evSubj === targetSubject || evSubj.includes(targetSubject) || targetSubject.includes(evSubj);
+      });
+      setDeliveryReport({
+        messageId: msg.id,
+        events: matchingEvents.length > 0 ? matchingEvents : evRes.events,
+        diag: diagRes,
+        error: evRes.ok ? undefined : evRes.error || 'Could not query Brevo events.',
+      });
+    } catch (err) {
+      setDeliveryReport({
+        messageId: msg.id,
+        events: [],
+        diag: null,
+        error: err instanceof Error ? err.message : 'Unable to check delivery status.',
+      });
+    } finally {
+      setCheckingDeliveryId(null);
     }
   };
 
@@ -636,6 +684,17 @@ export const MailView: React.FC<MailViewProps> = ({
                       <span className="text-[#211D70] dark:text-[#F8C72E] font-medium">
                         {DELIVERY_LABELS[selectedMessage.deliveryStatus]}
                       </span>
+                      {selectedMessage.folder === 'sent' && selectedMessage.deliveryStatus === 'sent_brevo' && (
+                        <button
+                          type="button"
+                          disabled={checkingDeliveryId === selectedMessage.id}
+                          onClick={() => void handleCheckMessageDelivery(selectedMessage)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#211D70] dark:text-[#F8C72E] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded cursor-pointer"
+                        >
+                          <Activity className={`w-3 h-3 ${checkingDeliveryId === selectedMessage.id ? 'animate-pulse' : ''}`} />
+                          <span>{checkingDeliveryId === selectedMessage.id ? 'Checking Brevo...' : 'Check Delivery'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -849,6 +908,94 @@ export const MailView: React.FC<MailViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Live Brevo Delivery & DNS Diagnostic Card */}
+                {deliveryReport && deliveryReport.messageId === selectedMessage.id && (
+                  <div className="mt-4 p-3.5 border border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50/90 dark:bg-slate-900/80 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                        <Activity className="w-3.5 h-3.5 text-[#211D70] dark:text-[#F8C72E]" />
+                        <span>Live Brevo SMTP Status for {selectedMessage.toEmail}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryReport(null)}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+
+                    {deliveryReport.error && (
+                      <div className="text-red-600 dark:text-red-400">{deliveryReport.error}</div>
+                    )}
+
+                    {deliveryReport.events.length === 0 ? (
+                      <div className="text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded p-2.5">
+                        No Brevo SMTP delivery events found yet for <span className="font-mono">{selectedMessage.toEmail}</span>. If Brevo accepted the request, it may be blocked/held by Brevo account verification or dropped due to DNS DMARC/SPF mismatch below.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {deliveryReport.events.slice(0, 5).map((ev, idx) => {
+                          const evLower = ev.event.toLowerCase();
+                          const isFailure =
+                            evLower.includes('bounce') ||
+                            evLower.includes('block') ||
+                            evLower.includes('error') ||
+                            evLower.includes('spam') ||
+                            evLower.includes('invalid');
+                          const isDelivered = evLower === 'delivered' || evLower === 'opened' || evLower === 'clicks';
+                          return (
+                            <div
+                              key={`${ev.messageId}-${ev.event}-${idx}`}
+                              className={`p-2 rounded border flex flex-col gap-0.5 ${
+                                isFailure
+                                  ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
+                                  : isDelivered
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                                  : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                                <span className="inline-flex items-center gap-1.5 uppercase font-mono text-[11px]">
+                                  {isDelivered ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                  )}
+                                  {ev.event}
+                                </span>
+                                <span className="text-[11px] font-mono opacity-75">{ev.date}</span>
+                              </div>
+                              <div className="text-[11px] opacity-85 truncate">
+                                From {ev.from || selectedMessage.fromEmail} · {ev.subject}
+                              </div>
+                              {ev.reason && (
+                                <div className="text-[11px] font-medium pt-0.5">
+                                  Reason: {ev.reason}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {deliveryReport.diag?.issues && deliveryReport.diag.issues.length > 0 && (
+                      <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded space-y-1 text-amber-950 dark:text-amber-200">
+                        <div className="font-semibold flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>Domain Deliverability Warnings ({deliveryReport.diag.domain})</span>
+                        </div>
+                        <ul className="list-disc pl-4 space-y-1 text-[11px]">
+                          {deliveryReport.diag.issues.map((issue, idx) => (
+                            <li key={idx}>{issue}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Gemini AI Mail Copilot Bar */}
                 <div className={`mt-4 p-3 border rounded-lg space-y-2.5 ${subBarClass}`}>

@@ -608,19 +608,19 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         recipient: cleanTo,
         subject: cleanSubject,
         status: dispatchResult.mode === 'live' ? 'delivered' : 'sandbox',
-        detail: dispatchResult.detail || 'Message stored in Sent.',
+        detail: dispatchResult.detail || 'Message queued with relay.',
       });
 
       onNotify(
         'success',
         dispatchResult.mode === 'live'
-          ? `Sent via ${
+          ? `Queued via ${
               dispatchResult.providerUsed === 'brevo'
                 ? 'Brevo'
                 : dispatchResult.providerUsed === 'cloudflare'
                 ? 'Cloudflare Email'
                 : 'Resend'
-            } to ${cleanTo}`
+            } for ${cleanTo} — use Check Delivery in Sent to verify final SMTP delivery.`
           : `Saved to Sent (${dispatchResult.detail || 'sandbox mode'})`
       );
       onClose();

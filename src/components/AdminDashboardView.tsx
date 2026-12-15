@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   BookOpen,
   Check,
   Copy,
@@ -35,6 +37,7 @@ import {
   provisionEnquiryWorkspace,
   recordDeliveryLog,
   revokeAdminAccess,
+  runDeliverabilityCheck,
   saveDomainConfig,
   saveGatewayCatalog,
   syncBrevoEventsToFirestore,
@@ -42,6 +45,7 @@ import {
   updateDomainEnquiryAdmin,
   updateUserSubscriptionAdmin,
   updateWorkspaceProfile,
+  type DeliverabilityCheckResult,
 } from '../lib/workspaceService';
 import { formatBytes, formatTimestamp, randomId, REGEX } from '../lib/validators';
 import type {
@@ -163,11 +167,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [extraDomain, setExtraDomain] = useState('');
   const [addingDomain, setAddingDomain] = useState(false);
 
-  // Test email / webhook simulation / Brevo event sync
+  // Test email / webhook simulation / Brevo event sync / DNS check
   const [testRecipient, setTestRecipient] = useState(profile.email);
   const [testingSend, setTestingSend] = useState(false);
   const [simulatingInbound, setSimulatingInbound] = useState(false);
   const [syncingBrevo, setSyncingBrevo] = useState(false);
+  const [checkingDns, setCheckingDns] = useState(false);
+  const [dnsReport, setDnsReport] = useState<DeliverabilityCheckResult | null>(null);
 
   // Admin access form
   const [newAdminUid, setNewAdminUid] = useState('');
@@ -627,6 +633,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
+  const handleRunDeliverabilityCheck = async () => {
+    setCheckingDns(true);
+    try {
+      const res = await runDeliverabilityCheck(domainName || 'mail.sunmedx.sbs');
+      setDnsReport(res);
+      if (!res.ok) {
+        onNotify('error', res.error || 'Deliverability check failed.');
+      } else if (res.issues && res.issues.length > 0) {
+        onNotify('info', `Found ${res.issues.length} DNS/Brevo issue(s) on ${res.domain}.`);
+      } else {
+        onNotify('success', `All DNS & Brevo checks passed for ${res.domain}.`);
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to check DNS & Brevo status.');
+    } finally {
+      setCheckingDns(false);
+    }
+  };
+
   const handleGrantAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingAdmin(true);
@@ -657,7 +682,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   const spfRecord =
-    preferredProvider === 'brevo'
+    preferredProvider === 'brevo' || preferredProvider === 'auto'
       ? 'v=spf1 include:spf.brevo.com include:_spf.mx.cloudflare.net ~all'
       : 'v=spf1 include:amazonses.com include:_spf.mx.cloudflare.net ~all';
 
@@ -1049,9 +1074,76 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h2 className="font-display text-sm font-semibold text-slate-900">
-              Required DNS Records for {domainName}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Required DNS Records for {domainName}
+              </h2>
+              <button
+                type="button"
+                disabled={checkingDns}
+                onClick={() => void handleRunDeliverabilityCheck()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg cursor-pointer"
+              >
+                <Activity className={`w-3.5 h-3.5 ${checkingDns ? 'animate-pulse' : ''}`} />
+                <span>{checkingDns ? 'Checking DNS & Brevo...' : 'Run Live DNS & Brevo Check'}</span>
+              </button>
+            </div>
+
+            {dnsReport && (
+              <div className="p-3.5 border border-slate-200 rounded-lg bg-slate-50 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                  <span>Live Diagnostics for {dnsReport.domain}</span>
+                  {dnsReport.brevo?.configured && (
+                    <span className="font-mono text-[11px] text-slate-600">
+                      Brevo Domain Auth:{' '}
+                      {dnsReport.brevo.domainAuthenticated === true
+                        ? 'Authenticated'
+                        : dnsReport.brevo.domainAuthenticated === false
+                        ? 'Not Authenticated'
+                        : 'Checked via Admin'}
+                    </span>
+                  )}
+                </div>
+                {dnsReport.dns && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className={`p-2 rounded border ${dnsReport.dns.hasBrevoSpf ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}`}>
+                      <div className="font-semibold">Brevo SPF</div>
+                      <div>{dnsReport.dns.hasBrevoSpf ? 'Included' : 'Missing include:spf.brevo.com'}</div>
+                    </div>
+                    <div className={`p-2 rounded border ${dnsReport.dns.hasBrevoDkim1 && dnsReport.dns.hasBrevoDkim2 ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
+                      <div className="font-semibold">Brevo DKIM 1 & 2</div>
+                      <div>{dnsReport.dns.hasBrevoDkim1 && dnsReport.dns.hasBrevoDkim2 ? 'Active' : 'Incomplete'}</div>
+                    </div>
+                    <div className={`p-2 rounded border ${dnsReport.dns.dmarcPolicy === 'reject' && !dnsReport.dns.hasBrevoSpf ? 'bg-red-50 border-red-200 text-red-900' : 'bg-white border-slate-200 text-slate-800'}`}>
+                      <div className="font-semibold">DMARC Policy</div>
+                      <div>p={dnsReport.dns.dmarcPolicy}</div>
+                    </div>
+                    <div className={`p-2 rounded border ${dnsReport.dns.hasCloudflareMx ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
+                      <div className="font-semibold">Cloudflare MX</div>
+                      <div>{dnsReport.dns.hasCloudflareMx ? 'Active' : 'Missing'}</div>
+                    </div>
+                  </div>
+                )}
+                {dnsReport.issues && dnsReport.issues.length > 0 ? (
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded space-y-1 text-amber-950">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Action Required for Reliable Delivery</span>
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1 text-[11px]">
+                      {dnsReport.issues.map((issue, idx) => (
+                        <li key={idx}>{issue}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="text-emerald-700 font-medium">
+                    No DNS or Brevo domain configuration errors detected.
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -1067,25 +1159,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     {
                       id: 'mx1',
                       type: 'MX',
-                      host: '@',
+                      host: domainName === 'mail.sunmedx.sbs' ? 'mail' : '@',
                       value: 'route1.mx.cloudflare.net (Priority 69)',
                     },
                     {
                       id: 'spf',
                       type: 'TXT',
-                      host: '@',
+                      host: domainName === 'mail.sunmedx.sbs' ? 'mail' : '@',
                       value: spfRecord,
                     },
                     {
                       id: 'dkim',
-                      type: 'TXT',
-                      host: preferredProvider === 'brevo' ? 'mail._domainkey' : 'resend._domainkey',
-                      value: `Paste DKIM key from ${preferredProvider === 'brevo' ? 'Brevo Senders & Domains' : 'Resend Domains dashboard'}`,
+                      type: 'CNAME / TXT',
+                      host:
+                        preferredProvider === 'brevo' || preferredProvider === 'auto'
+                          ? domainName === 'mail.sunmedx.sbs'
+                            ? 'brevo1._domainkey.mail / brevo2._domainkey.mail'
+                            : 'brevo1._domainkey / brevo2._domainkey'
+                          : domainName === 'mail.sunmedx.sbs'
+                          ? 'resend._domainkey.mail'
+                          : 'resend._domainkey',
+                      value: `Paste DKIM values from ${preferredProvider === 'resend' ? 'Resend Domains dashboard' : 'Brevo Senders & Domains -> Authenticate Domain'}`,
                     },
                     {
                       id: 'dmarc',
                       type: 'TXT',
-                      host: '_dmarc',
+                      host: domainName === 'mail.sunmedx.sbs' ? '_dmarc.mail' : '_dmarc',
                       value: `v=DMARC1; p=quarantine; rua=mailto:dmarc@${domainName}`,
                     },
                   ].map((rec) => (
@@ -1998,6 +2097,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <th className="py-2.5 px-3">Direction</th>
                     <th className="py-2.5 px-3">Address</th>
                     <th className="py-2.5 px-3">Subject</th>
+                    <th className="py-2.5 px-3">Detail / Reason</th>
                     <th className="py-2.5 px-4">Status</th>
                   </tr>
                 </thead>
@@ -2010,8 +2110,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <td className="py-2.5 px-3 font-mono text-slate-800">{log.provider}</td>
                       <td className="py-2.5 px-3 capitalize text-slate-600">{log.direction}</td>
                       <td className="py-2.5 px-3 font-mono text-slate-700">{log.recipient}</td>
-                      <td className="py-2.5 px-3 text-slate-800 max-w-[220px] truncate">
+                      <td className="py-2.5 px-3 text-slate-800 max-w-[200px] truncate">
                         {log.subject}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 max-w-[280px] break-words">
+                        {log.detail || '—'}
                       </td>
                       <td className="py-2.5 px-4">
                         <span
