@@ -59,6 +59,18 @@ export interface InboundQueueItem {
   receivedAt: string;
 }
 
+export interface InboundTraceEntry {
+  id: string;
+  receivedAt: string;
+  toEmail: string;
+  fromEmail: string;
+  subject: string;
+  routeOwnerUid: string;
+  targetPartition: string;
+  status: string;
+  detail: string;
+}
+
 export interface BillingRecord {
   uid: string;
   planTier: 'starter' | 'pro' | 'team';
@@ -480,8 +492,10 @@ async function resolveWorkerCatalogPricing(env: Env) {
 
 function normalizeEmailAddress(raw: string): string {
   const cleaned = raw.trim();
+  if (!cleaned) return '';
   const angleMatch = cleaned.match(/<([^<>]+)>/);
-  return (angleMatch ? angleMatch[1] : cleaned).trim().toLowerCase();
+  const candidate = (angleMatch ? angleMatch[1] : cleaned).split(',')[0] || '';
+  return candidate.trim().toLowerCase();
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -646,6 +660,17 @@ export class InboundInboxDO extends DurableObject<Env> {
           plan_tier TEXT NOT NULL,
           paid_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS inbound_trace (
+          id TEXT PRIMARY KEY,
+          received_at TEXT NOT NULL,
+          to_email TEXT NOT NULL,
+          from_email TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          route_owner_uid TEXT NOT NULL DEFAULT '',
+          target_partition TEXT NOT NULL,
+          status TEXT NOT NULL,
+          detail TEXT NOT NULL DEFAULT ''
+        );
       `);
       const upgradeCols = [
         `ALTER TABLE inbound_emails ADD COLUMN body_html TEXT NOT NULL DEFAULT ''`,
@@ -734,6 +759,55 @@ export class InboundInboxDO extends DurableObject<Env> {
     }
     const row = this.ctx.storage.sql.exec('SELECT COUNT(*) AS cnt FROM inbound_emails').toArray()[0];
     return Number(row?.cnt || 0);
+  }
+
+  async countEvents(): Promise<number> {
+    const row = this.ctx.storage.sql.exec('SELECT COUNT(*) AS cnt FROM inbound_emails').toArray()[0];
+    return Number(row?.cnt || 0);
+  }
+
+  async recordInboundTrace(entry: InboundTraceEntry): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO inbound_trace (id, received_at, to_email, from_email, subject, route_owner_uid, target_partition, status, detail)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      entry.id,
+      entry.receivedAt,
+      entry.toEmail,
+      entry.fromEmail,
+      entry.subject,
+      entry.routeOwnerUid,
+      entry.targetPartition,
+      entry.status,
+      entry.detail
+    );
+    this.ctx.storage.sql.exec(`
+      DELETE FROM inbound_trace
+      WHERE id NOT IN (
+        SELECT id FROM inbound_trace ORDER BY received_at DESC LIMIT 50
+      )
+    `);
+  }
+
+  async listInboundTrace(): Promise<InboundTraceEntry[]> {
+    const rows = this.ctx.storage.sql
+      .exec(
+        `SELECT id, received_at, to_email, from_email, subject, route_owner_uid, target_partition, status, detail
+         FROM inbound_trace
+         ORDER BY received_at DESC
+         LIMIT 25`
+      )
+      .toArray();
+    return rows.map((row) => ({
+      id: String(row.id || ''),
+      receivedAt: String(row.received_at || ''),
+      toEmail: String(row.to_email || ''),
+      fromEmail: String(row.from_email || ''),
+      subject: String(row.subject || ''),
+      routeOwnerUid: String(row.route_owner_uid || ''),
+      targetPartition: String(row.target_partition || ''),
+      status: String(row.status || ''),
+      detail: String(row.detail || ''),
+    }));
   }
 
   async setRoute(email: string, ownerUid: string, isCustomDomain: boolean): Promise<void> {
@@ -3452,14 +3526,113 @@ export default {
       return Response.json({ ok: true, remaining });
     }
 
+    if (url.pathname === '/api/admin/inbound-diagnostics' && request.method === 'GET') {
+      const authCheck = await verifyFirebaseAuth(request, env);
+      if (!authCheck.ok) {
+        return Response.json({ ok: false, error: authCheck.error }, { status: 401 });
+      }
+      if (!authCheck.emailVerified) {
+        return Response.json({ ok: false, error: 'Verified authentication required.' }, { status: 403 });
+      }
+      const isAdmin = await checkCallerIsAdmin(env, authCheck);
+      if (!isAdmin) {
+        return Response.json({ ok: false, error: 'Super Admin access required.' }, { status: 403 });
+      }
+
+      const targetEmail = normalizeEmailAddress(
+        sanitizeStr(url.searchParams.get('email') || 'info@mail.sunmedx.sbs', 254)
+      );
+      const targetDomain = targetEmail.includes('@') ? targetEmail.split('@')[1] : 'mail.sunmedx.sbs';
+      const [mxDomain, mxRoot] = await Promise.all([
+        queryDnsRecords(targetDomain, 'MX'),
+        targetDomain === 'sunmedx.sbs' ? Promise.resolve([]) : queryDnsRecords('sunmedx.sbs', 'MX'),
+      ]);
+
+      const registry = getRegistryStub(env);
+      const routeMatch = registry && targetEmail ? await registry.lookupRoute(targetEmail) : null;
+      const mboxStub = targetEmail ? getMailboxStub(env, targetEmail) : null;
+      const catchallStub = getInboundStub(env);
+
+      const [mboxEvents, catchallEvents, recentTrace] = await Promise.all([
+        mboxStub ? mboxStub.listEvents() : Promise.resolve([]),
+        catchallStub ? catchallStub.listEvents() : Promise.resolve([]),
+        registry ? registry.listInboundTrace() : Promise.resolve([]),
+      ]);
+
+      const hasCloudflareMx = mxDomain.some((m) => m.toLowerCase().includes('mx.cloudflare.net'));
+      const matchingCatchall = catchallEvents.filter(
+        (ev) => normalizeEmailAddress(ev.toEmail) === targetEmail
+      );
+      const matchingTrace = recentTrace.filter(
+        (tr) => !targetEmail || normalizeEmailAddress(tr.toEmail) === targetEmail
+      );
+
+      const issues: string[] = [];
+      if (!hasCloudflareMx) {
+        issues.push(`MX records for ${targetDomain} do not point to Cloudflare Email Routing (mx.cloudflare.net).`);
+      }
+      if (targetDomain.includes('.') && targetDomain.split('.').length >= 3) {
+        issues.push(
+          `${targetDomain} is a subdomain: Cloudflare Email Routing Catch-all ONLY covers the apex domain. You must enable ${targetDomain} under Email Routing -> Settings -> Subdomains AND add an explicit Custom Address rule (${targetEmail} -> Send to a Worker: sunmedx-email).`
+        );
+      }
+      if (matchingTrace.length === 0 && mboxEvents.length === 0 && matchingCatchall.length === 0) {
+        issues.push(
+          `No email to ${targetEmail} has reached the sunmedx-email Worker yet. If Cloudflare sent a verification email, verify the Custom Address rule for ${targetEmail} points to Worker "sunmedx-email" (and do NOT put ${targetEmail} inside Destination Addresses — Destination Addresses are only for external forwarding inboxes like Gmail).`
+        );
+      }
+      if (routeMatch && routeMatch.ownerUid !== authCheck.uid) {
+        issues.push(
+          `${targetEmail} is assigned in Worker route registry to owner UID ${routeMatch.ownerUid} (not your current Super Admin UID). Only that owner account syncs mbox:${targetEmail}.`
+        );
+      }
+
+      return Response.json({
+        ok: true,
+        targetEmail,
+        targetDomain,
+        dns: {
+          domainMx: mxDomain,
+          rootMx: mxRoot,
+          hasCloudflareMx,
+        },
+        routeMatch,
+        queues: {
+          mailboxPendingCount: mboxEvents.length,
+          mailboxPreview: mboxEvents.slice(0, 10).map((e) => ({
+            id: e.id,
+            fromEmail: e.fromEmail,
+            toEmail: e.toEmail,
+            subject: e.subject,
+            receivedAt: e.receivedAt,
+          })),
+          catchallTotalCount: catchallEvents.length,
+          catchallMatchingCount: matchingCatchall.length,
+          catchallMatchingPreview: matchingCatchall.slice(0, 10).map((e) => ({
+            id: e.id,
+            fromEmail: e.fromEmail,
+            toEmail: e.toEmail,
+            subject: e.subject,
+            receivedAt: e.receivedAt,
+          })),
+        },
+        recentTrace: recentTrace.slice(0, 15),
+        issues,
+      });
+    }
+
     return env.ASSETS.fetch(request);
   },
 
   async email(message: InboundEmailMessage, env: Env): Promise<void> {
-    let fromEmail = sanitizeStr(message.from, 254);
-    let fromName = fromEmail.split('@')[0] || 'External Sender';
-    const toEmail = normalizeEmailAddress(sanitizeStr(message.to, 254)) || 'alerts@mail.sunmedx.sbs';
-    let subject = sanitizeStr(message.headers?.get('subject') || '(No Subject)', 240);
+    let fromEmail = normalizeEmailAddress(sanitizeStr(message.from, 254));
+    let fromName = sanitizeStr(fromEmail.split('@')[0] || 'External Sender', 100) || 'External Sender';
+    const rawHeaderTo = sanitizeStr(message.headers?.get('to') || '', 254);
+    const toEmail =
+      normalizeEmailAddress(sanitizeStr(message.to, 254)) ||
+      normalizeEmailAddress(rawHeaderTo) ||
+      'alerts@mail.sunmedx.sbs';
+    let subject = sanitizeStr(message.headers?.get('subject') || '', 240) || '(No Subject)';
     let bodyText = '';
     let bodyHtml = '';
     const attachments: InboundAttachmentItem[] = [];
@@ -3467,15 +3640,17 @@ export default {
     try {
       const parsed = await PostalMime.parse(message.raw);
       if (parsed.from?.address && EMAIL_RE.test(parsed.from.address)) {
-        fromEmail = sanitizeStr(parsed.from.address, 254);
+        fromEmail = sanitizeStr(parsed.from.address, 254).toLowerCase();
       }
-      if (parsed.from?.name) {
-        fromName = sanitizeStr(parsed.from.name, 100);
+      const parsedName = sanitizeStr(parsed.from?.name || '', 100);
+      if (parsedName) {
+        fromName = parsedName;
       } else if (fromEmail) {
-        fromName = sanitizeStr(fromEmail.split('@')[0] || 'External Sender', 100);
+        fromName = sanitizeStr(fromEmail.split('@')[0] || 'External Sender', 100) || 'External Sender';
       }
-      if (parsed.subject) {
-        subject = sanitizeStr(parsed.subject, 240);
+      const parsedSubject = sanitizeStr(parsed.subject || '', 240);
+      if (parsedSubject) {
+        subject = parsedSubject;
       }
       if (parsed.html && parsed.html.trim()) {
         bodyHtml = sanitizeWorkerEmailHtml(parsed.html);
@@ -3540,30 +3715,73 @@ export default {
     }
 
     const registry = getRegistryStub(env);
-    const routeMatch = registry ? await registry.lookupRoute(toEmail) : null;
-    const targetStub = routeMatch ? getMailboxStub(env, toEmail) : getInboundStub(env);
-
-    if (targetStub) {
-      await targetStub.enqueueEmail({
-        id: crypto.randomUUID(),
-        fromEmail: fromEmail || 'unknown@sender.invalid',
-        fromName: fromName || 'External Sender',
-        toEmail,
-        subject: subject || '(No Subject)',
-        bodyText,
-        bodyHtml,
-        attachments,
-        isSpam: detectInboundSpam(message.headers, subject),
-        receivedAt: new Date().toISOString(),
-      });
+    let routeMatch: { ownerUid: string; isCustomDomain: boolean } | null = null;
+    try {
+      routeMatch = registry ? await registry.lookupRoute(toEmail) : null;
+    } catch (routeErr) {
+      console.error('Route lookup error:', routeErr);
     }
 
-    const forwardTarget = env.INBOUND_FORWARD_EMAIL?.trim() || '';
+    const targetPartition = routeMatch ? `mbox:${toEmail}` : 'sunmedx-primary-inbound';
+    const targetStub = routeMatch ? getMailboxStub(env, toEmail) : getInboundStub(env);
+    const traceId = crypto.randomUUID();
+    const receivedAt = new Date().toISOString();
+
+    try {
+      if (targetStub) {
+        await targetStub.enqueueEmail({
+          id: traceId,
+          fromEmail: fromEmail || 'unknown@sender.invalid',
+          fromName: fromName || 'External Sender',
+          toEmail,
+          subject: subject || '(No Subject)',
+          bodyText,
+          bodyHtml,
+          attachments,
+          isSpam: detectInboundSpam(message.headers, subject),
+          receivedAt,
+        });
+      }
+      if (registry) {
+        await registry.recordInboundTrace({
+          id: traceId,
+          receivedAt,
+          toEmail,
+          fromEmail: fromEmail || 'unknown@sender.invalid',
+          subject: subject || '(No Subject)',
+          routeOwnerUid: routeMatch?.ownerUid || '',
+          targetPartition,
+          status: targetStub ? 'queued' : 'no_storage',
+          detail: routeMatch ? `Matched route owner ${routeMatch.ownerUid}` : 'Queued in admin catch-all',
+        });
+      }
+    } catch (enqueueErr) {
+      console.error('Inbound enqueue error:', enqueueErr);
+      if (registry) {
+        await registry
+          .recordInboundTrace({
+            id: traceId,
+            receivedAt,
+            toEmail,
+            fromEmail: fromEmail || 'unknown@sender.invalid',
+            subject: subject || '(No Subject)',
+            routeOwnerUid: routeMatch?.ownerUid || '',
+            targetPartition,
+            status: 'enqueue_error',
+            detail: enqueueErr instanceof Error ? enqueueErr.message : 'DO enqueue error',
+          })
+          .catch(() => {});
+      }
+    }
+
+    const forwardTarget = normalizeEmailAddress(env.INBOUND_FORWARD_EMAIL?.trim() || '');
     if (
       !routeMatch &&
       forwardTarget &&
       EMAIL_RE.test(forwardTarget) &&
-      forwardTarget.toLowerCase() !== toEmail.toLowerCase()
+      forwardTarget !== toEmail &&
+      !forwardTarget.endsWith('@mail.sunmedx.sbs') &&
+      !forwardTarget.endsWith('@sunmedx.sbs')
     ) {
       try {
         await message.forward(forwardTarget);

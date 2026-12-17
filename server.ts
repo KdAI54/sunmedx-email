@@ -2787,6 +2787,78 @@ async function createServer() {
     res.json({ ok: true, remaining: inboundQueue.filter(isVisible).length });
   });
 
+  app.get('/api/admin/inbound-diagnostics', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error });
+      return;
+    }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.' });
+      return;
+    }
+    const isAdmin = await checkDevCallerIsAdmin(authCheck);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Super Admin access required.' });
+      return;
+    }
+    const targetEmail = normalizeEmailAddress(sanitizeStr(req.query.email || 'info@mail.sunmedx.sbs', 254));
+    const targetDomain = targetEmail.includes('@') ? targetEmail.split('@')[1] : 'mail.sunmedx.sbs';
+    const [mxDomain, mxRoot] = await Promise.all([
+      queryDevDnsRecords(targetDomain, 'MX'),
+      targetDomain === 'sunmedx.sbs' ? Promise.resolve([]) : queryDevDnsRecords('sunmedx.sbs', 'MX'),
+    ]);
+    const routeMatch = targetEmail ? routeRegistryMap.get(targetEmail) || null : null;
+    const hasCloudflareMx = mxDomain.some((m) => m.toLowerCase().includes('mx.cloudflare.net'));
+    const matching = inboundQueue.filter((e) => normalizeEmailAddress(e.toEmail) === targetEmail);
+    const issues: string[] = [];
+    if (!hasCloudflareMx) {
+      issues.push(`MX records for ${targetDomain} do not point to Cloudflare Email Routing (mx.cloudflare.net).`);
+    }
+    if (targetDomain.includes('.') && targetDomain.split('.').length >= 3) {
+      issues.push(
+        `${targetDomain} is a subdomain: Cloudflare Email Routing Catch-all ONLY covers the apex domain. Enable ${targetDomain} under Email Routing -> Settings -> Subdomains AND add an explicit Custom Address rule (${targetEmail} -> Send to a Worker: sunmedx-email).`
+      );
+    }
+    if (matching.length === 0) {
+      issues.push(
+        `No queued inbound email for ${targetEmail} in local dev buffer (live Cloudflare Email Routing runs on your deployed sunmedx-email Worker).`
+      );
+    }
+    res.json({
+      ok: true,
+      targetEmail,
+      targetDomain,
+      dns: { domainMx: mxDomain, rootMx: mxRoot, hasCloudflareMx },
+      routeMatch,
+      queues: {
+        mailboxPendingCount: routeMatch ? matching.length : 0,
+        mailboxPreview: routeMatch
+          ? matching.slice(0, 10).map((e) => ({
+              id: e.id,
+              fromEmail: e.fromEmail,
+              toEmail: e.toEmail,
+              subject: e.subject,
+              receivedAt: e.receivedAt,
+            }))
+          : [],
+        catchallTotalCount: inboundQueue.length,
+        catchallMatchingCount: routeMatch ? 0 : matching.length,
+        catchallMatchingPreview: routeMatch
+          ? []
+          : matching.slice(0, 10).map((e) => ({
+              id: e.id,
+              fromEmail: e.fromEmail,
+              toEmail: e.toEmail,
+              subject: e.subject,
+              receivedAt: e.receivedAt,
+            })),
+      },
+      recentTrace: [],
+      issues,
+    });
+  });
+
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

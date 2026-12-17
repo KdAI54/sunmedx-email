@@ -38,6 +38,7 @@ import {
   recordDeliveryLog,
   revokeAdminAccess,
   runDeliverabilityCheck,
+  runInboundDiagnostics,
   saveDomainConfig,
   saveGatewayCatalog,
   syncBrevoEventsToFirestore,
@@ -46,6 +47,7 @@ import {
   updateUserSubscriptionAdmin,
   updateWorkspaceProfile,
   type DeliverabilityCheckResult,
+  type InboundDiagnosticsResult,
 } from '../lib/workspaceService';
 import { formatBytes, formatTimestamp, randomId, REGEX } from '../lib/validators';
 import type {
@@ -174,6 +176,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [syncingBrevo, setSyncingBrevo] = useState(false);
   const [checkingDns, setCheckingDns] = useState(false);
   const [dnsReport, setDnsReport] = useState<DeliverabilityCheckResult | null>(null);
+  const [inboundProbeEmail, setInboundProbeEmail] = useState('info@mail.sunmedx.sbs');
+  const [checkingInbound, setCheckingInbound] = useState(false);
+  const [inboundReport, setInboundReport] = useState<InboundDiagnosticsResult | null>(null);
 
   // Admin access form
   const [newAdminUid, setNewAdminUid] = useState('');
@@ -649,6 +654,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       onNotify('error', err instanceof Error ? err.message : 'Unable to check DNS & Brevo status.');
     } finally {
       setCheckingDns(false);
+    }
+  };
+
+  const handleRunInboundDiagnostics = async () => {
+    setCheckingInbound(true);
+    try {
+      const res = await runInboundDiagnostics(inboundProbeEmail);
+      setInboundReport(res);
+      if (!res.ok) {
+        onNotify('error', res.error || 'Inbound pipeline check failed.');
+      } else {
+        onNotify('info', `Checked inbound Worker pipeline for ${res.targetEmail}.`);
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to inspect inbound pipeline.');
+    } finally {
+      setCheckingInbound(false);
     }
   };
 
@@ -2012,51 +2034,167 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       )}
 
       {effectiveTab === 'cloudflare' && isAdmin && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <h2 className="font-display text-sm font-semibold text-slate-900">
-              GitHub to Cloudflare Workers Deployment
-            </h2>
-            <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4 leading-relaxed">
-              <li>Push this repository to your GitHub account.</li>
-              <li>
-                In Cloudflare Dashboard, connect your GitHub repo using <strong>Workers Builds</strong> with build command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">bun run build</code> and deploy command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">npx wrangler deploy</code>.
-              </li>
-              <li>
-                Add encrypted Secrets under <strong>Settings -&gt; Variables and Secrets</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">BREVO_WEBHOOK_SECRET</code>, <code className="font-mono">INBOUND_FORWARD_EMAIL</code>, and <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>. Worker config lives in <code className="font-mono">wrangler.jsonc</code> and <code className="font-mono">index.ts</code>.
-              </li>
-              <li>
-                Add your Firebase Web Config variables (<code className="font-mono">VITE_FIREBASE_API_KEY</code>, <code className="font-mono">VITE_FIREBASE_AUTH_DOMAIN</code>, <code className="font-mono">VITE_FIREBASE_PROJECT_ID</code>, <code className="font-mono">VITE_FIREBASE_APP_ID</code>, <code className="font-mono">VITE_FIREBASE_FIRESTORE_DATABASE_ID</code>) in Cloudflare <strong>Variables and Secrets</strong> (since <code className="font-mono">firebase-applet-config.json</code> is gitignored).
-              </li>
-              <li>
-                Add your Cloudflare <code className="font-mono">*.workers.dev</code> and <code className="font-mono">{domainName}</code> hostnames to Firebase Console -&gt; Authentication -&gt; <strong>Authorized domains</strong> so Google Sign-In works in production.
-              </li>
-            </ol>
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                GitHub to Cloudflare Workers Deployment
+              </h2>
+              <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4 leading-relaxed">
+                <li>Push this repository to your GitHub account.</li>
+                <li>
+                  In Cloudflare Dashboard, connect your GitHub repo using <strong>Workers Builds</strong> with build command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">bun run build</code> and deploy command <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">npx wrangler deploy</code>.
+                </li>
+                <li>
+                  Add encrypted Secrets under <strong>Settings -&gt; Variables and Secrets</strong>: <code className="font-mono">BREVO_API_KEY</code> (or <code className="font-mono">RESEND_API_KEY</code>), <code className="font-mono">BREVO_WEBHOOK_SECRET</code>, <code className="font-mono">INBOUND_FORWARD_EMAIL</code>, and <code className="font-mono">INBOUND_WEBHOOK_SECRET</code>. Worker config lives in <code className="font-mono">wrangler.jsonc</code> and <code className="font-mono">index.ts</code>.
+                </li>
+                <li>
+                  Add your Firebase Web Config variables (<code className="font-mono">VITE_FIREBASE_API_KEY</code>, <code className="font-mono">VITE_FIREBASE_AUTH_DOMAIN</code>, <code className="font-mono">VITE_FIREBASE_PROJECT_ID</code>, <code className="font-mono">VITE_FIREBASE_APP_ID</code>, <code className="font-mono">VITE_FIREBASE_FIRESTORE_DATABASE_ID</code>) in Cloudflare <strong>Variables and Secrets</strong> (since <code className="font-mono">firebase-applet-config.json</code> is gitignored).
+                </li>
+                <li>
+                  Add your Cloudflare <code className="font-mono">*.workers.dev</code> and <code className="font-mono">{domainName}</code> hostnames to Firebase Console -&gt; Authentication -&gt; <strong>Authorized domains</strong> so Google Sign-In works in production.
+                </li>
+              </ol>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Cloudflare Subdomain Email Routing ({domainName})
+                </h2>
+                <span className="text-[11px] font-medium text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded">
+                  Worker: sunmedx-email
+                </span>
+              </div>
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                <strong>Important Subdomain Rule:</strong> Cloudflare&apos;s Catch-all only matches the root domain (<code className="font-mono">*@sunmedx.sbs</code>). Subdomain mailboxes like <code className="font-mono">info@mail.sunmedx.sbs</code> <strong>require an explicit Custom Address rule</strong> — and should <strong>not</strong> be added to Destination Addresses (Destination Addresses are only for external forwarding inboxes like Gmail).
+              </div>
+              <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4 leading-relaxed">
+                <li>
+                  Open <strong>Cloudflare Dashboard -&gt; sunmedx.sbs -&gt; Email -&gt; Email Routing -&gt; Settings -&gt; Subdomains</strong> and ensure <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">{domainName}</code> is added.
+                </li>
+                <li>
+                  Go to <strong>Routing rules -&gt; Custom addresses -&gt; Create address</strong> and enter the exact mailbox (for example <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">info@mail.sunmedx.sbs</code> or <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">leads@mail.sunmedx.sbs</code>).
+                </li>
+                <li>
+                  Set <strong>Action</strong> to <strong>Send to a Worker</strong> and choose <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">sunmedx-email</code>.
+                </li>
+                <li>
+                  No verification link is needed to receive directly inside Sunmedx Inbox. Verification emails only happen if you add an address under <strong>Destination addresses</strong> (which still requires the Custom Address -&gt; Worker rule first if pointing to <code className="font-mono">@mail.sunmedx.sbs</code>).
+                </li>
+              </ol>
+            </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-slate-900">
-                Cloudflare Email Routing Setup
-              </h2>
-              <span className="text-[11px] font-medium text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded">
-                Built into sunmedx-email
-              </span>
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Live Inbound Pipeline &amp; Queue Inspector
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Verify whether incoming Cloudflare emails reached the <code className="font-mono">sunmedx-email</code> Worker, which owner UID holds the route, and inspect pending queue items.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="email"
+                  value={inboundProbeEmail}
+                  onChange={(e) => setInboundProbeEmail(e.target.value)}
+                  placeholder="info@mail.sunmedx.sbs"
+                  className="px-3 py-1.5 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70] w-56"
+                />
+                <button
+                  type="button"
+                  disabled={checkingInbound}
+                  onClick={handleRunInboundDiagnostics}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  <span>{checkingInbound ? 'Checking...' : 'Inspect Inbound'}</span>
+                </button>
+              </div>
             </div>
-            <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4 leading-relaxed">
-              <li>
-                Open <strong>Cloudflare Dashboard -&gt; {domainName} -&gt; Email -&gt; Email Routing</strong> and enable Email Routing (with Cloudflare MX + SPF records active).
-              </li>
-              <li>
-                Go to <strong>Routing rules -&gt; Edit Catch-all</strong> (or create a custom rule for <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">{profile.senderLocalPart}@{domainName}</code>).
-              </li>
-              <li>
-                Set <strong>Action</strong> to <strong>Send to a Worker</strong> and select <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">sunmedx-email</code>.
-              </li>
-              <li>
-                No Brevo variables or external webhooks are needed: incoming emails are parsed by <code className="font-mono">index.ts</code>, stored in Cloudflare Durable Object SQLite (<code className="font-mono">INBOUND_DO</code>), and synced automatically into your Inbox.
-              </li>
-            </ol>
+
+            {inboundReport && (
+              <div className="space-y-3 border-t border-slate-200 pt-4 text-xs">
+                {inboundReport.issues && inboundReport.issues.length > 0 && (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-1.5 text-amber-900">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Inbound Checklist &amp; Findings</span>
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      {inboundReport.issues.map((issue, idx) => (
+                        <li key={idx}>{issue}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-500 uppercase">MX DNS ({inboundReport.targetDomain})</div>
+                    <div className="font-mono text-slate-800">
+                      {inboundReport.dns?.hasCloudflareMx ? 'Cloudflare MX Active' : 'Missing Cloudflare MX'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 break-all">
+                      {(inboundReport.dns?.domainMx || []).join(', ') || 'None'}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-500 uppercase">Worker Route Owner</div>
+                    <div className="font-mono text-slate-800 truncate">
+                      {inboundReport.routeMatch ? inboundReport.routeMatch.ownerUid : 'Unclaimed (Admin Catch-all)'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {inboundReport.routeMatch ? 'Stored in private mailbox partition' : 'Stored in sunmedx-primary-inbound'}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-500 uppercase">Pending DO Queue</div>
+                    <div className="font-mono text-slate-800 tabular-nums">
+                      Mailbox: {inboundReport.queues?.mailboxPendingCount ?? 0} · Catch-all match: {inboundReport.queues?.catchallMatchingCount ?? 0}
+                    </div>
+                    <div className="text-[11px] text-slate-500 tabular-nums">
+                      Total catch-all pending: {inboundReport.queues?.catchallTotalCount ?? 0}
+                    </div>
+                  </div>
+                </div>
+
+                {inboundReport.recentTrace && inboundReport.recentTrace.length > 0 && (
+                  <div className="border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
+                      Recent Worker email() Executions ({inboundReport.recentTrace.length})
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 px-3">Time</th>
+                            <th className="py-2 px-3">To</th>
+                            <th className="py-2 px-3">From</th>
+                            <th className="py-2 px-3">Subject</th>
+                            <th className="py-2 px-3">Partition / Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {inboundReport.recentTrace.map((tr) => (
+                            <tr key={tr.id}>
+                              <td className="py-1.5 px-3 font-mono text-slate-500 whitespace-nowrap">{formatTimestamp(tr.receivedAt)}</td>
+                              <td className="py-1.5 px-3 font-mono text-slate-800">{tr.toEmail}</td>
+                              <td className="py-1.5 px-3 font-mono text-slate-600">{tr.fromEmail}</td>
+                              <td className="py-1.5 px-3 text-slate-800 max-w-[200px] truncate">{tr.subject}</td>
+                              <td className="py-1.5 px-3 text-slate-600">{tr.status} · {tr.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -787,75 +787,90 @@ function SunmedxWorkspace() {
         const ackIds: string[] = [];
         let inboxAdded = 0;
         let spamAdded = 0;
+        let failedCount = 0;
+        let lastErrorMsg = '';
         for (const evt of queue) {
           syncedInboundIdsRef.current.add(evt.id);
-          const isMarkedSpam = Boolean(evt.isSpam) || /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
-          const attachmentNames: string[] = [];
-          const attachmentDriveIds: string[] = [];
-          const incomingAtts = Array.isArray(evt.attachments) ? evt.attachments.slice(0, 5) : [];
-          for (const att of incomingAtts) {
-            if (!att?.filename) continue;
-            const safeName = att.filename.slice(0, LIMITS.FILE_NAME_MAX);
-            attachmentNames.push(safeName);
-            const fallbackNote = `Attachment "${safeName}" (${Math.max(1, Math.round((att.sizeBytes || 0) / 1024))} KB) exceeded inline preview storage limits.`;
-            const contentText = (att.contentText || fallbackNote).slice(0, LIMITS.FILE_CONTENT_MAX);
-            try {
-              const driveId = await createDriveFile(profile.uid, {
-                name: safeName,
-                folder: 'Mail Attachments',
-                mimeType: (att.mimeType || 'application/octet-stream').slice(0, LIMITS.MIME_MAX),
-                sizeBytes: Math.min(LIMITS.FILE_BYTES_MAX, Math.max(0, Number(att.sizeBytes || contentText.length))),
-                contentText,
-                isPublic: false,
-              });
-              attachmentDriveIds.push(driveId);
-            } catch {
-              // Keep attachmentName recorded even if Drive save fails
+          try {
+            const isMarkedSpam = Boolean(evt.isSpam) || /^\s*(\[spam\]|\*\*\*spam\*\*\*)/i.test(evt.subject || '');
+            const attachmentNames: string[] = [];
+            const attachmentDriveIds: string[] = [];
+            const incomingAtts = Array.isArray(evt.attachments) ? evt.attachments.slice(0, 5) : [];
+            for (const att of incomingAtts) {
+              if (!att?.filename) continue;
+              const safeName = att.filename.slice(0, LIMITS.FILE_NAME_MAX);
+              attachmentNames.push(safeName);
+              const fallbackNote = `Attachment "${safeName}" (${Math.max(1, Math.round((att.sizeBytes || 0) / 1024))} KB) exceeded inline preview storage limits.`;
+              const contentText = (att.contentText || fallbackNote).slice(0, LIMITS.FILE_CONTENT_MAX);
+              try {
+                const driveId = await createDriveFile(profile.uid, {
+                  name: safeName,
+                  folder: 'Mail Attachments',
+                  mimeType: (att.mimeType || 'application/octet-stream').slice(0, LIMITS.MIME_MAX),
+                  sizeBytes: Math.min(LIMITS.FILE_BYTES_MAX, Math.max(0, Number(att.sizeBytes || contentText.length))),
+                  contentText,
+                  isPublic: false,
+                });
+                attachmentDriveIds.push(driveId);
+              } catch {
+                // Keep attachmentName recorded even if Drive save fails
+              }
             }
-          }
 
-          await createMailMessage(profile.uid, {
-            folder: isMarkedSpam ? 'spam' : 'inbox',
-            threadId: randomId('thr'),
-            fromEmail: evt.fromEmail,
-            fromName: evt.fromName,
-            toEmail: evt.toEmail,
-            subject: evt.subject,
-            snippet: evt.bodyText.replace(/\s+/g, ' '),
-            bodyText: evt.bodyText,
-            bodyHtml: evt.bodyHtml || '',
-            isRead: false,
-            isStarred: false,
-            deliveryStatus: 'received',
-            attachmentNames,
-            attachmentDriveIds,
-          });
-          await recordDeliveryLog(profile.uid, {
-            provider: 'cloudflare_inbound',
-            direction: 'inbound',
-            recipient: evt.toEmail,
-            subject: evt.subject,
-            status: 'delivered',
-            detail: `Received from ${evt.fromEmail} via Cloudflare Email Routing${isMarkedSpam ? ' (Spam)' : ''}.`,
-          });
-          ackIds.push(evt.id);
-          if (isMarkedSpam) spamAdded += 1;
-          else inboxAdded += 1;
+            await createMailMessage(profile.uid, {
+              folder: isMarkedSpam ? 'spam' : 'inbox',
+              threadId: randomId('thr'),
+              fromEmail: evt.fromEmail || 'unknown@sender.invalid',
+              fromName: evt.fromName || 'External Sender',
+              toEmail: evt.toEmail || 'alerts@mail.sunmedx.sbs',
+              subject: evt.subject || '(No Subject)',
+              snippet: (evt.bodyText || '').replace(/\s+/g, ' '),
+              bodyText: evt.bodyText || '(Empty message body)',
+              bodyHtml: evt.bodyHtml || '',
+              isRead: false,
+              isStarred: false,
+              deliveryStatus: 'received',
+              attachmentNames,
+              attachmentDriveIds,
+            });
+            try {
+              await recordDeliveryLog(profile.uid, {
+                provider: 'cloudflare_inbound',
+                direction: 'inbound',
+                recipient: evt.toEmail || 'alerts@mail.sunmedx.sbs',
+                subject: evt.subject || '(No Subject)',
+                status: 'delivered',
+                detail: `Received from ${evt.fromEmail} via Cloudflare Email Routing${isMarkedSpam ? ' (Spam)' : ''}.`,
+              });
+            } catch {
+              // Non-fatal: do not block inbox sync or ack if delivery log fails
+            }
+            ackIds.push(evt.id);
+            if (isMarkedSpam) spamAdded += 1;
+            else inboxAdded += 1;
+          } catch (evtErr) {
+            failedCount += 1;
+            lastErrorMsg = evtErr instanceof Error ? evtErr.message : 'Unable to save inbound email.';
+            syncedInboundIdsRef.current.delete(evt.id);
+          }
         }
 
-        await fetch('/api/webhooks/inbound-events/ack', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ ids: ackIds }),
-        });
-
-        const parts: string[] = [];
-        if (inboxAdded > 0) parts.push(`${inboxAdded} to Inbox`);
-        if (spamAdded > 0) parts.push(`${spamAdded} to Spam`);
-        notify('success', `Received ${queue.length} inbound email${queue.length > 1 ? 's' : ''} (${parts.join(', ')}).`);
+        if (ackIds.length > 0) {
+          await fetch('/api/webhooks/inbound-events/ack', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ ids: ackIds }),
+          });
+          const parts: string[] = [];
+          if (inboxAdded > 0) parts.push(`${inboxAdded} to Inbox`);
+          if (spamAdded > 0) parts.push(`${spamAdded} to Spam`);
+          notify('success', `Received ${ackIds.length} inbound email${ackIds.length > 1 ? 's' : ''} (${parts.join(', ')}).`);
+        } else if (failedCount > 0 && !silent) {
+          notify('error', lastErrorMsg || 'Unable to save pending inbound email.');
+        }
       } catch (err) {
         if (!silent) {
           notify('error', err instanceof Error ? err.message : 'Failed to sync inbound emails.');

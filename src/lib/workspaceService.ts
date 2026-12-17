@@ -223,10 +223,10 @@ export async function createMailMessage(
       ownerUid: uid,
       folder: input.folder,
       threadId: REGEX.ID.test(input.threadId) ? input.threadId : randomId('thr'),
-      fromEmail: clampStr(input.fromEmail, LIMITS.EMAIL_MAX),
-      fromName: clampStr(input.fromName || 'Sunmedx Mail', LIMITS.NAME_MAX),
-      toEmail: clampStr(input.toEmail, LIMITS.EMAIL_MAX),
-      subject: clampStr(input.subject || '(No Subject)', LIMITS.SUBJECT_MAX),
+      fromEmail: clampStr(input.fromEmail, LIMITS.EMAIL_MAX) || 'unknown@sender.invalid',
+      fromName: clampStr(input.fromName, LIMITS.NAME_MAX) || 'Sunmedx Mail',
+      toEmail: clampStr(input.toEmail, LIMITS.EMAIL_MAX) || 'alerts@mail.sunmedx.sbs',
+      subject: clampStr(input.subject, LIMITS.SUBJECT_MAX) || '(No Subject)',
       snippet,
       bodyText,
       isRead: Boolean(input.isRead),
@@ -394,6 +394,51 @@ export async function runDeliverabilityCheck(domain: string): Promise<Deliverabi
     headers,
   });
   return (await res.json().catch(() => ({ ok: false, domain, error: 'Deliverability check failed.' }))) as DeliverabilityCheckResult;
+}
+
+export interface InboundDiagnosticsResult {
+  ok: boolean;
+  targetEmail: string;
+  targetDomain?: string;
+  error?: string;
+  dns?: {
+    domainMx: string[];
+    rootMx: string[];
+    hasCloudflareMx: boolean;
+  };
+  routeMatch?: { ownerUid: string; isCustomDomain: boolean } | null;
+  queues?: {
+    mailboxPendingCount: number;
+    mailboxPreview: Array<{ id: string; fromEmail: string; toEmail: string; subject: string; receivedAt: string }>;
+    catchallTotalCount: number;
+    catchallMatchingCount: number;
+    catchallMatchingPreview: Array<{ id: string; fromEmail: string; toEmail: string; subject: string; receivedAt: string }>;
+  };
+  recentTrace?: Array<{
+    id: string;
+    receivedAt: string;
+    toEmail: string;
+    fromEmail: string;
+    subject: string;
+    routeOwnerUid: string;
+    targetPartition: string;
+    status: string;
+    detail: string;
+  }>;
+  issues?: string[];
+}
+
+export async function runInboundDiagnostics(targetEmail: string): Promise<InboundDiagnosticsResult> {
+  const cleanEmail = targetEmail.trim().toLowerCase() || 'info@mail.sunmedx.sbs';
+  const headers = await getBearerHeaders(false);
+  const res = await fetch(`/api/admin/inbound-diagnostics?email=${encodeURIComponent(cleanEmail)}`, {
+    headers,
+  });
+  return (await res.json().catch(() => ({
+    ok: false,
+    targetEmail: cleanEmail,
+    error: 'Inbound pipeline check failed.',
+  }))) as InboundDiagnosticsResult;
 }
 
 export async function syncBrevoEventsToFirestore(
