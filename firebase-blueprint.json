@@ -971,6 +971,135 @@
         "proMonthlyInr", "teamMonthlyInr", "proMonthlyUsd", "teamMonthlyUsd",
         "defaultCurrency", "updatedBy", "updatedAt"
       ]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "Subscriber or clinic lead contact stored for segmented email marketing campaigns.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "company": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 8 segmentation tags for targeted campaigns."
+        },
+        "subscribed": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "csv", "booking", "inbound"],
+          "maxLength": 16
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "lastContactedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "email", "name", "company", "tags", "subscribed", "source", "notes", "createdAt", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Segmented email marketing broadcast record and batch delivery summary.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "bodyHtml": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "bodyText": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "segmentTag": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["auto", "resend", "brevo", "cloudflare"],
+          "maxLength": 16
+        },
+        "fromEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "totalTarget": {
+          "type": "number"
+        },
+        "sentCount": {
+          "type": "number"
+        },
+        "skippedCount": {
+          "type": "number"
+        },
+        "failedCount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "sending", "completed", "partial"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "name", "subject", "bodyHtml", "bodyText", "segmentTag", "provider", "fromEmail", "totalTarget", "sentCount", "skippedCount", "failedCount", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1033,6 +1162,14 @@
     "/gatewayCatalog/{catalogId}": {
       "schema": { "$ref": "#/entities/GatewayCatalog" },
       "description": "Public non-secret Razorpay, Stripe, and PayPal gateway catalog configuration."
+    },
+    "/users/{uid}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "Owner-scoped contacts and leads list with tags and subscription status."
+    },
+    "/users/{uid}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Owner-scoped broadcast email campaign audit records."
     }
   }
 }

@@ -1,4 +1,4 @@
-export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'billing' | 'admin';
+export type WorkspaceSection = 'mail' | 'calendar' | 'drive' | 'contacts' | 'billing' | 'admin';
 
 export type PlanTier = 'starter' | 'pro' | 'team';
 
@@ -310,6 +310,59 @@ export interface BillingServerStatus {
   paypalTeamConfigured?: boolean;
   paypalMode?: 'sandbox' | 'live';
   mode: 'live' | 'sandbox';
+}
+
+export type ContactSource = 'manual' | 'csv' | 'booking' | 'inbound';
+export type CampaignStatus = 'draft' | 'sending' | 'completed' | 'partial';
+
+export interface Contact {
+  id: string;
+  ownerUid: string;
+  email: string;
+  name: string;
+  company: string;
+  tags: string[];
+  subscribed: boolean;
+  source: ContactSource;
+  notes: string;
+  lastContactedAt?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Campaign {
+  id: string;
+  ownerUid: string;
+  name: string;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  segmentTag: string;
+  provider: OutboundProvider;
+  fromEmail: string;
+  totalTarget: number;
+  sentCount: number;
+  skippedCount: number;
+  failedCount: number;
+  status: CampaignStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CampaignBatchRecipientResult {
+  email: string;
+  status: 'sent' | 'skipped_unsubscribed' | 'failed';
+  mode?: 'live' | 'sandbox';
+  providerUsed: 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox';
+  externalId?: string;
+  detail?: string;
+  error?: string;
+  planRestricted?: boolean;
+}
+
+export interface CampaignOptOutRecord {
+  email: string;
+  unsubscribedAt: string;
 }
 
 export interface ToastNotice {

@@ -441,6 +441,58 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidContact(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'email', 'name', 'company', 'tags', 'subscribed', 'source', 'notes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'email', 'name', 'company', 'tags', 'subscribed', 'source', 'notes', 'lastContactedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.company is string && data.company.size() <= 120 &&
+      data.tags is list && data.tags.size() <= 8 &&
+      (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 32)) &&
+      data.subscribed is bool &&
+      data.source is string && data.source.size() <= 16 && data.source in ['manual', 'csv', 'booking', 'inbound'] &&
+      data.notes is string && data.notes.size() <= 300 &&
+      (!('lastContactedAt' in data) || (data.lastContactedAt is string && data.lastContactedAt.size() <= 64)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCampaign(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'name', 'subject', 'bodyHtml', 'bodyText', 'segmentTag',
+        'provider', 'fromEmail', 'totalTarget', 'sentCount', 'skippedCount', 'failedCount',
+        'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'name', 'subject', 'bodyHtml', 'bodyText', 'segmentTag',
+        'provider', 'fromEmail', 'totalTarget', 'sentCount', 'skippedCount', 'failedCount',
+        'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+      data.bodyHtml is string && data.bodyHtml.size() <= 100000 &&
+      data.bodyText is string && data.bodyText.size() <= 50000 &&
+      data.segmentTag is string && data.segmentTag.size() <= 32 &&
+      data.provider is string && data.provider.size() <= 16 && data.provider in ['auto', 'resend', 'brevo', 'cloudflare'] &&
+      data.fromEmail is string && data.fromEmail.size() >= 3 && data.fromEmail.size() <= 254 &&
+      data.fromEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      !data.fromEmail.lower().matches('^[^@]+@sunmedx\\.sbs$') &&
+      data.totalTarget is int && data.totalTarget >= 0 && data.totalTarget <= 1000 &&
+      data.sentCount is int && data.sentCount >= 0 && data.sentCount <= 1000 &&
+      data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= 1000 &&
+      data.failedCount is int && data.failedCount >= 0 && data.failedCount <= 1000 &&
+      data.status is string && data.status.size() <= 16 && data.status in ['draft', 'sending', 'completed', 'partial'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // Connection test doc for SDK startup check
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -693,6 +745,44 @@ service cloud.firestore {
             'name', 'folder', 'isPublic', 'updatedAt'
           ]);
         allow delete: if isOwner(uid) && isValidId(fileId);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isOwner(uid) && isValidId(contactId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(contactId) &&
+          isValidContact(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(contactId) &&
+          isValidContact(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'name', 'company', 'tags', 'subscribed', 'source', 'notes', 'lastContactedAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(uid) && isValidId(contactId);
+      }
+
+      match /campaigns/{campaignId} {
+        allow get: if isOwner(uid) && isValidId(campaignId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(campaignId) &&
+          isValidCampaign(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(campaignId) &&
+          isValidCampaign(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'subject', 'bodyHtml', 'bodyText', 'segmentTag',
+            'provider', 'fromEmail', 'totalTarget', 'sentCount', 'skippedCount', 'failedCount',
+            'status', 'updatedAt'
+          ]);
+        allow delete: if isOwner(uid) && isValidId(campaignId);
       }
     }
 

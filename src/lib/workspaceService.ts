@@ -38,6 +38,11 @@ import type {
   BookingRequest,
   BusySlot,
   CalendarEvent,
+  Campaign,
+  CampaignBatchRecipientResult,
+  CampaignOptOutRecord,
+  Contact,
+  ContactSource,
   DeliveryLog,
   DomainConfig,
   DomainEnquiry,
@@ -2160,5 +2165,339 @@ export async function claimApprovedEnquiryOnLogin(): Promise<{
       isCustomDomain: boolean;
     } | null;
     billing?: WorkspaceSubscription;
+  };
+}
+
+function normalizeContactTags(rawTags: string[]): string[] {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of rawTags) {
+    const tag = clampStr(raw.trim().toLowerCase(), LIMITS.TAG_MAX);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    cleaned.push(tag);
+    if (cleaned.length >= LIMITS.MAX_CONTACT_TAGS) break;
+  }
+  return cleaned;
+}
+
+export async function saveContact(
+  uid: string,
+  input: {
+    email: string;
+    name: string;
+    company?: string;
+    tags: string[];
+    subscribed: boolean;
+    source: ContactSource;
+    notes?: string;
+  },
+  existingId?: string
+): Promise<string> {
+  const email = clampStr(input.email.trim().toLowerCase(), LIMITS.EMAIL_MAX);
+  if (!REGEX.EMAIL.test(email)) {
+    throw new Error('Enter a valid contact email address.');
+  }
+  const name = clampStr(input.name.trim(), LIMITS.NAME_MAX) || email.split('@')[0] || 'Contact';
+  const company = clampStr((input.company || '').trim(), LIMITS.COMPANY_MAX);
+  const tags = normalizeContactTags(input.tags);
+  const notes = clampStr((input.notes || '').trim(), LIMITS.CONTACT_NOTES_MAX);
+  const id = existingId || randomId('cnt');
+  const path = `users/${uid}/contacts/${id}`;
+
+  try {
+    if (!existingId) {
+      await setDoc(doc(db, 'users', uid, 'contacts', id), {
+        ownerUid: uid,
+        email,
+        name,
+        company,
+        tags,
+        subscribed: Boolean(input.subscribed),
+        source: input.source,
+        notes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', uid, 'contacts', id), {
+        email,
+        name,
+        company,
+        tags,
+        subscribed: Boolean(input.subscribed),
+        source: input.source,
+        notes,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteContact(uid: string, contactId: string): Promise<void> {
+  const path = `users/${uid}/contacts/${contactId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'contacts', contactId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function updateContactSubscription(
+  uid: string,
+  contactId: string,
+  subscribed: boolean
+): Promise<void> {
+  const path = `users/${uid}/contacts/${contactId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'contacts', contactId), {
+      subscribed: Boolean(subscribed),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function importContactsCsvBatch(
+  uid: string,
+  rows: Array<{ email: string; name: string; company: string; tags: string[]; notes: string }>,
+  existingContacts: Contact[]
+): Promise<{ imported: number; skippedDuplicates: number; skippedInvalid: number; truncatedByCap: number }> {
+  const existingSet = new Set(existingContacts.map((c) => c.email.trim().toLowerCase()));
+  const availableSlots = Math.max(0, LIMITS.MAX_CONTACTS_CAP - existingContacts.length);
+  if (availableSlots === 0) {
+    throw new Error(`Audience capacity reached (${LIMITS.MAX_CONTACTS_CAP} contacts max). Remove unused contacts before importing more.`);
+  }
+
+  let skippedDuplicates = 0;
+  let skippedInvalid = 0;
+  const toInsert: Array<{ email: string; name: string; company: string; tags: string[]; notes: string }> = [];
+  const batchSeen = new Set<string>();
+
+  for (const row of rows) {
+    const email = clampStr(row.email.trim().toLowerCase(), LIMITS.EMAIL_MAX);
+    if (!REGEX.EMAIL.test(email)) {
+      skippedInvalid += 1;
+      continue;
+    }
+    if (existingSet.has(email) || batchSeen.has(email)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    batchSeen.add(email);
+    toInsert.push({
+      email,
+      name: clampStr(row.name.trim(), LIMITS.NAME_MAX) || email.split('@')[0] || 'Contact',
+      company: clampStr(row.company.trim(), LIMITS.COMPANY_MAX),
+      tags: normalizeContactTags(row.tags),
+      notes: clampStr(row.notes.trim(), LIMITS.CONTACT_NOTES_MAX),
+    });
+  }
+
+  const cappedRows = toInsert.slice(0, availableSlots);
+  const truncatedByCap = Math.max(0, toInsert.length - cappedRows.length);
+
+  for (let i = 0; i < cappedRows.length; i += 400) {
+    const chunk = cappedRows.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const id = randomId('cnt');
+      batch.set(doc(db, 'users', uid, 'contacts', id), {
+        ownerUid: uid,
+        email: item.email,
+        name: item.name,
+        company: item.company,
+        tags: item.tags,
+        subscribed: true,
+        source: 'csv',
+        notes: item.notes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  return {
+    imported: cappedRows.length,
+    skippedDuplicates,
+    skippedInvalid,
+    truncatedByCap,
+  };
+}
+
+export async function saveCampaignRecord(
+  uid: string,
+  input: Omit<Campaign, 'id' | 'ownerUid' | 'createdAt' | 'updatedAt'>,
+  explicitId?: string
+): Promise<string> {
+  const id = explicitId && REGEX.ID.test(explicitId) ? explicitId : randomId('cmp');
+  const fromEmail = clampStr(input.fromEmail.trim().toLowerCase(), LIMITS.EMAIL_MAX);
+  if (!REGEX.EMAIL.test(fromEmail)) {
+    throw new Error('Valid sender address is required for campaigns.');
+  }
+  const domainPart = fromEmail.split('@')[1] || '';
+  assertAllowedMailDomain(domainPart);
+
+  const path = `users/${uid}/campaigns/${id}`;
+  try {
+    const cleanHtml = clampStr(sanitizeEmailHtml(input.bodyHtml || ''), LIMITS.BODY_HTML_MAX);
+    const cleanText = clampStr(input.bodyText || (cleanHtml ? htmlToPlainText(cleanHtml) : ''), LIMITS.BODY_MAX);
+    await setDoc(doc(db, 'users', uid, 'campaigns', id), {
+      ownerUid: uid,
+      name: clampStr(input.name, LIMITS.CAMPAIGN_NAME_MAX) || 'Clinic Campaign',
+      subject: clampStr(input.subject, LIMITS.SUBJECT_MAX) || '(No Subject)',
+      bodyHtml: cleanHtml,
+      bodyText: cleanText,
+      segmentTag: clampStr(input.segmentTag.trim().toLowerCase(), LIMITS.SEGMENT_TAG_MAX),
+      provider: input.provider,
+      fromEmail,
+      totalTarget: Math.max(0, Math.min(1000, Math.round(input.totalTarget))),
+      sentCount: Math.max(0, Math.min(1000, Math.round(input.sentCount))),
+      skippedCount: Math.max(0, Math.min(1000, Math.round(input.skippedCount))),
+      failedCount: Math.max(0, Math.min(1000, Math.round(input.failedCount))),
+      status: input.status,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCampaignRecord(
+  uid: string,
+  campaignId: string,
+  updates: Partial<
+    Pick<
+      Campaign,
+      'name' | 'subject' | 'bodyHtml' | 'bodyText' | 'segmentTag' | 'provider' | 'fromEmail' | 'totalTarget' | 'sentCount' | 'skippedCount' | 'failedCount' | 'status'
+    >
+  >
+): Promise<void> {
+  const path = `users/${uid}/campaigns/${campaignId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.name !== undefined) payload.name = clampStr(updates.name, LIMITS.CAMPAIGN_NAME_MAX) || 'Clinic Campaign';
+    if (updates.subject !== undefined) payload.subject = clampStr(updates.subject, LIMITS.SUBJECT_MAX) || '(No Subject)';
+    if (updates.bodyHtml !== undefined) payload.bodyHtml = clampStr(sanitizeEmailHtml(updates.bodyHtml), LIMITS.BODY_HTML_MAX);
+    if (updates.bodyText !== undefined) payload.bodyText = clampStr(updates.bodyText, LIMITS.BODY_MAX);
+    if (updates.segmentTag !== undefined) payload.segmentTag = clampStr(updates.segmentTag.trim().toLowerCase(), LIMITS.SEGMENT_TAG_MAX);
+    if (updates.provider !== undefined) payload.provider = updates.provider;
+    if (updates.fromEmail !== undefined) {
+      const fromEmail = clampStr(updates.fromEmail.trim().toLowerCase(), LIMITS.EMAIL_MAX);
+      assertAllowedMailDomain(fromEmail.split('@')[1] || '');
+      payload.fromEmail = fromEmail;
+    }
+    if (updates.totalTarget !== undefined) payload.totalTarget = Math.max(0, Math.min(1000, Math.round(updates.totalTarget)));
+    if (updates.sentCount !== undefined) payload.sentCount = Math.max(0, Math.min(1000, Math.round(updates.sentCount)));
+    if (updates.skippedCount !== undefined) payload.skippedCount = Math.max(0, Math.min(1000, Math.round(updates.skippedCount)));
+    if (updates.failedCount !== undefined) payload.failedCount = Math.max(0, Math.min(1000, Math.round(updates.failedCount)));
+    if (updates.status !== undefined) payload.status = updates.status;
+    await updateDoc(doc(db, 'users', uid, 'campaigns', campaignId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function markContactsLastContacted(
+  uid: string,
+  contactIds: string[],
+  timestampIso: string
+): Promise<void> {
+  if (contactIds.length === 0) return;
+  const cleanTs = clampStr(timestampIso, 64);
+  for (let i = 0; i < contactIds.length; i += 400) {
+    const chunk = contactIds.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const contactId of chunk) {
+      batch.update(doc(db, 'users', uid, 'contacts', contactId), {
+        lastContactedAt: cleanTs,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+}
+
+export async function fetchCampaignOptOuts(): Promise<CampaignOptOutRecord[]> {
+  if (!auth?.currentUser?.emailVerified) return [];
+  try {
+    const headers = await getBearerHeaders(false);
+    const res = await fetch('/api/campaigns/opt-outs', { headers });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ok?: boolean; optOuts?: CampaignOptOutRecord[] };
+    return Array.isArray(data.optOuts) ? data.optOuts : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function reconcileCampaignOptOuts(
+  uid: string,
+  contacts: Contact[],
+  optOuts: CampaignOptOutRecord[]
+): Promise<number> {
+  if (optOuts.length === 0 || contacts.length === 0) return 0;
+  const optOutEmails = new Set(optOuts.map((o) => o.email.trim().toLowerCase()));
+  const toUnsub = contacts.filter((c) => c.subscribed && optOutEmails.has(c.email.trim().toLowerCase()));
+  if (toUnsub.length === 0) return 0;
+  for (let i = 0; i < toUnsub.length; i += 400) {
+    const chunk = toUnsub.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const c of chunk) {
+      batch.update(doc(db, 'users', uid, 'contacts', c.id), {
+        subscribed: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+  return toUnsub.length;
+}
+
+export async function sendCampaignBatchViaApi(params: {
+  campaignId: string;
+  provider: OutboundProvider;
+  fromName: string;
+  fromEmail: string;
+  subject: string;
+  text: string;
+  html: string;
+  includeUnsubscribe: boolean;
+  recipients: Array<{ email: string; name: string; company: string }>;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  driverArchitecture?: {
+    activeProvider: string;
+    phase: string;
+    upgradeTargets: string[];
+  };
+  results?: CampaignBatchRecipientResult[];
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/campaigns/send-batch', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      ...params,
+      html: params.html ? sanitizeEmailHtml(params.html) : '',
+    }),
+  });
+  return (await res.json().catch(() => ({ ok: false, error: 'Invalid server response.' }))) as {
+    ok: boolean;
+    error?: string;
+    driverArchitecture?: {
+      activeProvider: string;
+      phase: string;
+      upgradeTargets: string[];
+    };
+    results?: CampaignBatchRecipientResult[];
   };
 }

@@ -127,6 +127,7 @@ const enquiryPaymentsMap = new Map<
   string,
   { enquiryId: string; paymentLinkId: string; paymentId: string; planTier: string; paidAt: string }
 >();
+const campaignOptOutsMap = new Map<string, Map<string, string>>();
 
 const BOOTSTRAP_ADMINS = ['gml87518@gmail.com', 'krishnadigitalai@gmail.com'];
 
@@ -2102,6 +2103,426 @@ async function createServer() {
         error: err instanceof Error ? err.message : 'Failed to process outbound mail request.',
       });
     }
+  });
+
+  // 2b. Campaign batch relay + one-click unsubscribe (Phase 1 active: Brevo/Resend/Sandbox; Phase 2-3: Amazon SES / Cloudflare Paid)
+  type DevCampaignRelayDriverId = 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox';
+
+  const escapeServerHtml = (str: string): string =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const getDevCampaignUnsubscribeSecret = (): string =>
+    process.env.INBOUND_WEBHOOK_SECRET?.trim() ||
+    process.env.BREVO_WEBHOOK_SECRET?.trim() ||
+    process.env.VITE_FIREBASE_API_KEY?.trim() ||
+    process.env.FIREBASE_API_KEY?.trim() ||
+    'sunmedx-campaign-unsub-v1';
+
+  const createDevUnsubscribeToken = (ownerUid: string, email: string, campaignId: string): string => {
+    const encoded = Buffer.from(
+      JSON.stringify({
+        u: sanitizeStr(ownerUid, 128),
+        e: normalizeEmailAddress(email),
+        c: sanitizeStr(campaignId, 128),
+      }),
+      'utf8'
+    ).toString('base64url');
+    const sig = crypto.createHmac('sha256', getDevCampaignUnsubscribeSecret()).update(encoded).digest('hex');
+    return `${encoded}.${sig}`;
+  };
+
+  const verifyDevUnsubscribeToken = (
+    token: string
+  ): { ownerUid: string; email: string; campaignId: string } | null => {
+    const parts = token.trim().split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', getDevCampaignUnsubscribeSecret())
+      .update(parts[0])
+      .digest('hex');
+    if (!timingSafeMatch(expectedSig, parts[1].toLowerCase())) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+        u?: string;
+        e?: string;
+        c?: string;
+      };
+      const ownerUid = sanitizeStr(parsed.u || '', 128);
+      const email = normalizeEmailAddress(parsed.e || '');
+      if (!ownerUid || !EMAIL_RE.test(email)) return null;
+      return {
+        ownerUid,
+        email,
+        campaignId: sanitizeStr(parsed.c || '', 128),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const interpolateDevCampaignTemplate = (
+    templateStr: string,
+    recipient: { email: string; name: string; company: string },
+    escapeValues: boolean
+  ): string => {
+    const rawName = recipient.name.trim() || 'there';
+    const rawCompany = recipient.company.trim() || 'your team';
+    const rawEmail = recipient.email.trim();
+    const safeName = escapeValues ? escapeServerHtml(rawName) : rawName;
+    const safeCompany = escapeValues ? escapeServerHtml(rawCompany) : rawCompany;
+    const safeEmail = escapeValues ? escapeServerHtml(rawEmail) : rawEmail;
+    return templateStr
+      .replace(/\{\{\s*name\s*\}\}/gi, safeName)
+      .replace(/\{\{\s*company\s*\}\}/gi, safeCompany)
+      .replace(/\{\{\s*email\s*\}\}/gi, safeEmail);
+  };
+
+  const dispatchDevCampaignViaRelayDriver = async (params: {
+    requestedProvider: 'auto' | 'resend' | 'brevo' | 'cloudflare';
+    fromName: string;
+    fromEmail: string;
+    toEmail: string;
+    subject: string;
+    text: string;
+    html: string;
+    unsubscribeUrl: string;
+  }): Promise<{
+    ok: boolean;
+    mode: 'live' | 'sandbox';
+    providerUsed: DevCampaignRelayDriverId;
+    externalId?: string;
+    detail?: string;
+    error?: string;
+    planRestricted?: boolean;
+  }> => {
+    const resendKey = process.env.RESEND_API_KEY?.trim() || '';
+    const brevoKey = process.env.BREVO_API_KEY?.trim() || '';
+
+    let chosen: DevCampaignRelayDriverId = 'local_sandbox';
+    if (params.requestedProvider === 'resend' && resendKey) chosen = 'resend';
+    else if (params.requestedProvider === 'brevo' && brevoKey) chosen = 'brevo';
+    else if (params.requestedProvider === 'auto') {
+      if (brevoKey) chosen = 'brevo';
+      else if (resendKey) chosen = 'resend';
+    }
+
+    const wrappedHtml = params.html ? wrapOutboundEmailHtml(params.html) : '';
+
+    if (chosen === 'resend') {
+      const effectiveFromEmail = process.env.RESEND_FROM_EMAIL?.trim() || params.fromEmail;
+      const upstream = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: `${params.fromName} <${effectiveFromEmail}>`,
+          to: [params.toEmail],
+          subject: params.subject,
+          text: params.text || ' ',
+          ...(wrappedHtml ? { html: wrappedHtml } : {}),
+          ...(params.unsubscribeUrl
+            ? {
+                headers: {
+                  'List-Unsubscribe': `<${params.unsubscribeUrl}>`,
+                  'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
+              }
+            : {}),
+        }),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!upstream.ok) {
+        return {
+          ok: false,
+          mode: 'live',
+          providerUsed: 'resend',
+          error: typeof payload.message === 'string' ? payload.message : 'Resend rejected campaign message.',
+        };
+      }
+      return {
+        ok: true,
+        mode: 'live',
+        providerUsed: 'resend',
+        externalId: typeof payload.id === 'string' ? payload.id : undefined,
+        detail: `Sent via Resend (${effectiveFromEmail}).`,
+      };
+    }
+
+    if (chosen === 'brevo') {
+      const effectiveFromEmail = params.fromEmail || process.env.BREVO_FROM_EMAIL?.trim() || 'noreply@mail.sunmedx.sbs';
+      const upstream = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: params.fromName, email: effectiveFromEmail },
+          to: [{ email: params.toEmail }],
+          subject: params.subject,
+          textContent: params.text || ' ',
+          ...(wrappedHtml ? { htmlContent: wrappedHtml } : {}),
+          ...(params.unsubscribeUrl
+            ? {
+                headers: {
+                  'List-Unsubscribe': `<${params.unsubscribeUrl}>`,
+                  'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
+              }
+            : {}),
+        }),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!upstream.ok) {
+        return {
+          ok: false,
+          mode: 'live',
+          providerUsed: 'brevo',
+          error: typeof payload.message === 'string' ? payload.message : 'Brevo rejected campaign message.',
+        };
+      }
+      const messageId = typeof payload.messageId === 'string' ? payload.messageId : '';
+      return {
+        ok: true,
+        mode: 'live',
+        providerUsed: 'brevo',
+        externalId: messageId || undefined,
+        detail: `Accepted by Brevo (${effectiveFromEmail})${messageId ? ` · ID: ${messageId}` : ''}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      mode: 'sandbox',
+      providerUsed: 'local_sandbox',
+      detail:
+        params.requestedProvider === 'cloudflare'
+          ? 'Cloudflare Email Sending binding runs in production Workers (saved in local sandbox mode).'
+          : 'No live relay API key configured yet; recorded in sandbox campaign log.',
+    };
+  };
+
+  app.post('/api/campaigns/send-batch', async (req: Request, res: Response) => {
+    try {
+      const authCheck = await verifyDevFirebaseAuth(req);
+      if (!authCheck.ok) {
+        res.status(401).json({ ok: false, error: authCheck.error });
+        return;
+      }
+      if (!authCheck.emailVerified) {
+        res.status(403).json({ ok: false, error: 'Verified email address required before sending campaigns.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const requestedProviderRaw = sanitizeStr(body.provider || 'auto', 16);
+      const requestedProvider = (['auto', 'resend', 'brevo', 'cloudflare'].includes(requestedProviderRaw)
+        ? requestedProviderRaw
+        : 'auto') as 'auto' | 'resend' | 'brevo' | 'cloudflare';
+      const campaignId = sanitizeStr(body.campaignId || crypto.randomUUID(), 128);
+      const fromName = sanitizeStr(body.fromName || 'Sunmedx Clinic', 100);
+      const fromEmail = normalizeEmailAddress(sanitizeStr(body.fromEmail, 254));
+      const subjectTemplate = sanitizeStr(body.subject, 240);
+      const textTemplate = sanitizeStr(body.text, 50000);
+      const htmlTemplate = sanitizeServerEmailHtml(body.html);
+      const includeUnsubscribe = body.includeUnsubscribe !== false;
+
+      if (!EMAIL_RE.test(fromEmail)) {
+        res.status(400).json({ ok: false, error: 'Valid sender email address is required.' });
+        return;
+      }
+      if (fromEmail.endsWith('@sunmedx.sbs')) {
+        res.status(403).json({ ok: false, error: 'Root domain sunmedx.sbs is reserved and cannot be used as a sender address.' });
+        return;
+      }
+      if (!subjectTemplate) {
+        res.status(400).json({ ok: false, error: 'Campaign subject is required.' });
+        return;
+      }
+
+      const isAdmin = await checkDevCallerIsAdmin(authCheck);
+      if (!isAdmin) {
+        const owned = await fetchDevUserMailboxRoutes(authCheck);
+        if (!owned.some((r) => r.email === fromEmail)) {
+          res.status(403).json({ ok: false, error: 'You can only send campaigns from a mailbox address assigned to your account.' });
+          return;
+        }
+      }
+
+      const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
+      if (rawRecipients.length === 0 || rawRecipients.length > 25) {
+        res.status(400).json({ ok: false, error: 'Each campaign batch must contain between 1 and 25 recipients.' });
+        return;
+      }
+
+      const optOutMap = campaignOptOutsMap.get(authCheck.uid);
+      const proto = req.header('x-forwarded-proto') || req.protocol || 'http';
+      const host = req.header('host') || 'localhost:3000';
+      const baseAppUrl = (process.env.APP_URL?.trim() || `${proto}://${host}`).replace(/\/+$/, '');
+
+      const seen = new Set<string>();
+      const results: Array<{
+        email: string;
+        status: 'sent' | 'skipped_unsubscribed' | 'failed';
+        mode?: 'live' | 'sandbox';
+        providerUsed: DevCampaignRelayDriverId;
+        externalId?: string;
+        detail?: string;
+        error?: string;
+        planRestricted?: boolean;
+      }> = [];
+
+      for (const raw of rawRecipients) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rec = raw as Record<string, unknown>;
+        const toEmail = normalizeEmailAddress(sanitizeStr(rec.email, 254));
+        const name = sanitizeStr(rec.name || '', 120);
+        const company = sanitizeStr(rec.company || '', 120);
+
+        if (!EMAIL_RE.test(toEmail) || seen.has(toEmail)) {
+          results.push({
+            email: toEmail || '(invalid)',
+            status: 'failed',
+            providerUsed: 'local_sandbox',
+            error: seen.has(toEmail) ? 'Duplicate recipient in batch.' : 'Invalid recipient email.',
+          });
+          continue;
+        }
+        seen.add(toEmail);
+
+        if (optOutMap?.has(toEmail)) {
+          results.push({
+            email: toEmail,
+            status: 'skipped_unsubscribed',
+            providerUsed: 'local_sandbox',
+            detail: 'Recipient previously unsubscribed via one-click link.',
+          });
+          continue;
+        }
+
+        const recipientCtx = { email: toEmail, name, company };
+        const resolvedSubject = interpolateDevCampaignTemplate(subjectTemplate, recipientCtx, false);
+        let resolvedText = interpolateDevCampaignTemplate(textTemplate, recipientCtx, false);
+        let resolvedHtml = htmlTemplate ? interpolateDevCampaignTemplate(htmlTemplate, recipientCtx, true) : '';
+
+        let unsubscribeUrl = '';
+        if (includeUnsubscribe) {
+          const token = createDevUnsubscribeToken(authCheck.uid, toEmail, campaignId);
+          unsubscribeUrl = `${baseAppUrl}/api/campaigns/unsubscribe?token=${encodeURIComponent(token)}`;
+          resolvedText = `${resolvedText}\n\n---\nUnsubscribe from future updates: ${unsubscribeUrl}`.trim();
+          const baseInnerHtml =
+            resolvedHtml ||
+            `<p style="margin:0 0 12px 0;">${escapeServerHtml(interpolateDevCampaignTemplate(textTemplate, recipientCtx, false)).replace(/\n/g, '<br/>')}</p>`;
+          resolvedHtml = `${baseInnerHtml}<hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0 14px 0;"/><p style="font-size:12px;color:#64748b;margin:0;">Sent by ${escapeServerHtml(fromName)} · <a href="${escapeServerHtml(unsubscribeUrl)}" style="color:#211D70;text-decoration:underline;">Unsubscribe from future emails</a></p>`;
+        }
+
+        const dispatchRes = await dispatchDevCampaignViaRelayDriver({
+          requestedProvider,
+          fromName,
+          fromEmail,
+          toEmail,
+          subject: resolvedSubject,
+          text: resolvedText,
+          html: resolvedHtml,
+          unsubscribeUrl,
+        });
+
+        if (dispatchRes.ok) {
+          results.push({
+            email: toEmail,
+            status: 'sent',
+            mode: dispatchRes.mode,
+            providerUsed: dispatchRes.providerUsed,
+            externalId: dispatchRes.externalId,
+            detail: dispatchRes.detail,
+          });
+        } else {
+          results.push({
+            email: toEmail,
+            status: 'failed',
+            mode: dispatchRes.mode,
+            providerUsed: dispatchRes.providerUsed,
+            error: dispatchRes.error,
+            planRestricted: dispatchRes.planRestricted,
+          });
+        }
+      }
+
+      const activeProvider =
+        results.find((r) => r.status === 'sent')?.providerUsed ||
+        (requestedProvider === 'auto' ? 'brevo' : requestedProvider);
+
+      res.json({
+        ok: true,
+        driverArchitecture: {
+          activeProvider,
+          phase: 'phase1_active',
+          upgradeTargets: ['amazon_ses', 'cloudflare_paid'],
+        },
+        results,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Campaign batch dispatch failed.',
+      });
+    }
+  });
+
+  const handleDevCampaignUnsubscribe = (req: Request, res: Response) => {
+    const token = sanitizeStr(req.query.token || '', 1024);
+    const verified = verifyDevUnsubscribeToken(token);
+    if (!verified) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><title>Invalid Unsubscribe Link</title></head><body style="font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;padding:48px 20px;"><div style="max-width:480px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:28px;"><h1 style="font-size:18px;margin:0 0 8px 0;color:#211D70;">Invalid or expired link</h1><p style="font-size:14px;color:#475569;margin:0;">This unsubscribe link could not be verified. Please reply directly to the sender to opt out.</p></div></body></html>`
+        );
+      return;
+    }
+
+    let ownerMap = campaignOptOutsMap.get(verified.ownerUid);
+    if (!ownerMap) {
+      ownerMap = new Map<string, string>();
+      campaignOptOutsMap.set(verified.ownerUid, ownerMap);
+    }
+    ownerMap.set(verified.email, new Date().toISOString());
+
+    res
+      .status(200)
+      .type('html')
+      .send(
+        `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><title>Unsubscribed — Sunmedx Email</title></head><body style="font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;padding:48px 20px;"><div style="max-width:480px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:28px;"><h1 style="font-size:18px;margin:0 0 8px 0;color:#211D70;">You have been unsubscribed</h1><p style="font-size:14px;color:#475569;margin:0 0 12px 0;"><strong>${escapeServerHtml(verified.email)}</strong> will no longer receive campaign updates from this sender.</p><p style="font-size:12px;color:#64748b;margin:0;">Preference saved immediately.</p></div></body></html>`
+      );
+  };
+
+  app.get('/api/campaigns/unsubscribe', handleDevCampaignUnsubscribe);
+  app.post('/api/campaigns/unsubscribe', handleDevCampaignUnsubscribe);
+
+  app.get('/api/campaigns/opt-outs', async (req: Request, res: Response) => {
+    const authCheck = await verifyDevFirebaseAuth(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ ok: false, error: authCheck.error, optOuts: [] });
+      return;
+    }
+    if (!authCheck.emailVerified) {
+      res.status(403).json({ ok: false, error: 'Verified authentication required.', optOuts: [] });
+      return;
+    }
+    const ownerMap = campaignOptOutsMap.get(authCheck.uid);
+    const optOuts = ownerMap
+      ? Array.from(ownerMap.entries()).map(([email, unsubscribedAt]) => ({ email, unsubscribedAt }))
+      : [];
+    res.json({ ok: true, optOuts });
   });
 
   // 2d. Gemini AI Mail Copilot (Pro/Team + Super Admins)

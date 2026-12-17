@@ -1042,6 +1042,115 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Outbound & Provider Readiness Checklist */}
+          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Outbound &amp; Provider Readiness Checklist (Phase 1 -&gt; Phase 2-3 Upgradeable)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Evaluate sender formatting, ESP onboarding blocks, Workers Free vs Paid Email Sending, and DNS authentication before sending campaigns.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingDns}
+                onClick={() => void handleRunDeliverabilityCheck()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#211D70] bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer"
+              >
+                <Activity className={`w-3.5 h-3.5 ${checkingDns ? 'animate-pulse' : ''}`} />
+                <span>{checkingDns ? 'Checking...' : `Check Live DNS (${domainName})`}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {(() => {
+                const activeAddr = `${senderPrefix}@${domainName}`.toLowerCase();
+                const isRootBlocked = domainName.trim().toLowerCase() === 'sunmedx.sbs';
+                const isRolePrefix = ['leads', 'info', 'noreply', 'no-reply', 'support', 'admin', 'sales'].includes(
+                  senderPrefix.trim().toLowerCase()
+                );
+                const isSbsTld = domainName.trim().toLowerCase().endsWith('.sbs');
+                const hasApiRelay = serverStatus.brevoConfigured || serverStatus.resendConfigured;
+
+                return (
+                  <>
+                    <div
+                      className={`p-3.5 rounded-lg border space-y-1 ${
+                        isRootBlocked
+                          ? 'bg-red-50 border-red-200 text-red-900'
+                          : isRolePrefix || isSbsTld
+                          ? 'bg-amber-50 border-amber-200 text-amber-950'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      }`}
+                    >
+                      <div className="font-semibold">1. Sender &amp; ESP Signup Hygiene</div>
+                      <div className="font-mono text-[11px]">{activeAddr}</div>
+                      <p className="text-[11px] leading-relaxed">
+                        {isRootBlocked
+                          ? 'sunmedx.sbs is reserved and email-free. Switch to mail.sunmedx.sbs.'
+                          : isRolePrefix || isSbsTld
+                          ? 'Role prefixes (leads@, info@) and .sbs domains trigger automated ESP signup blocks (e.g. SendGrid). Sign up with a personal/Google login and add leads@mail.sunmedx.sbs as a verified sender.'
+                          : 'Sender identity passes domain reservation and role-prefix checks.'}
+                      </p>
+                    </div>
+
+                    <div
+                      className={`p-3.5 rounded-lg border space-y-1 ${
+                        hasApiRelay
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          : 'bg-amber-50 border-amber-200 text-amber-950'
+                      }`}
+                    >
+                      <div className="font-semibold">2. Relay Driver (Free vs Paid)</div>
+                      <div className="font-mono text-[11px]">
+                        {serverStatus.brevoConfigured
+                          ? 'Phase 1: Brevo Active'
+                          : serverStatus.resendConfigured
+                          ? 'Phase 1: Resend Active'
+                          : 'Relay Key Pending'}
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        Brevo &amp; Resend send to arbitrary contacts on Cloudflare Workers Free. Native Cloudflare EMAIL restricts Free workers (E_RECIPIENT_PLAN_RESTRICTED) until Workers Paid ($5/mo) or Amazon SES is plugged in.
+                      </p>
+                    </div>
+
+                    <div
+                      className={`p-3.5 rounded-lg border space-y-1 ${
+                        dnsReport?.dns?.hasBrevoSpf && dnsReport?.dns?.hasBrevoDkim1 && dnsReport?.dns?.hasBrevoDkim2
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          : 'bg-slate-50 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="font-semibold">3. SPF, DKIM &amp; DMARC Warm-up</div>
+                      <div className="font-mono text-[11px]">
+                        {dnsReport?.dns
+                          ? `SPF: ${dnsReport.dns.hasBrevoSpf ? 'OK' : 'Missing'} · DKIM: ${
+                              dnsReport.dns.hasBrevoDkim1 && dnsReport.dns.hasBrevoDkim2 ? 'OK' : 'Pending'
+                            } · p=${dnsReport.dns.dmarcPolicy}`
+                          : 'Run Live DNS Check'}
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        Include <code className="font-mono">include:spf.brevo.com</code>, verify both DKIM records, and keep DMARC at <code className="font-mono">p=none</code> or <code className="font-mono">p=quarantine</code> before moving to <code className="font-mono">p=reject</code>.
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border bg-slate-50 border-slate-200 text-slate-800 space-y-1">
+                      <div className="font-semibold">4. Subdomain Inbound Routing</div>
+                      <div className="font-mono text-[11px]">
+                        {dnsReport?.dns?.hasCloudflareMx ? 'Cloudflare MX Active' : 'Custom Address -> sunmedx-email'}
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        On subdomains like <code className="font-mono">mail.sunmedx.sbs</code>, create an explicit Custom Address rule pointing to Worker <code className="font-mono">sunmedx-email</code> rather than Destination Addresses.
+                      </p>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1231,6 +1340,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Relay Architecture Note: Cloudflare Native vs Single API Relay
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600">
+                Keep <strong className="text-slate-800">Brevo or Resend</strong> active for outbound campaigns on Workers Free (supports up to 500 contacts without <code className="font-mono">E_RECIPIENT_PLAN_RESTRICTED</code>). When ready to scale, swap in <strong className="text-slate-800">Amazon SES</strong> or <strong className="text-slate-800">Cloudflare Workers Paid Email Service</strong> inside the server RelayDriver without changing Contacts or Campaigns.
+              </p>
             </div>
           </div>
         </div>

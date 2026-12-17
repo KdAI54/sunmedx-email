@@ -27,12 +27,14 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { BillingView } from './components/BillingView';
 import { CalendarView } from './components/CalendarView';
 import { ComposeModal } from './components/ComposeModal';
+import { ContactsMarketingView } from './components/ContactsMarketingView';
 import { DriveView } from './components/DriveView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MailView } from './components/MailView';
@@ -63,10 +65,12 @@ import {
   ensureSubscriptionDoc,
   ensureWorkspaceProfile,
   fetchBillingServerStatus,
+  fetchCampaignOptOuts,
   fetchGatewayCatalog,
   fetchOwnerBookings,
   fetchServerBillingEntitlement,
   isBootstrapAdminEmail,
+  reconcileCampaignOptOuts,
   recordDeliveryLog,
   resurfaceSnoozedMessages,
   syncMailboxRouteToWorker,
@@ -79,6 +83,8 @@ import type {
   BookingProfile,
   BookingRequest,
   CalendarEvent,
+  Campaign,
+  Contact,
   DeliveryLog,
   DomainConfig,
   DomainEnquiry,
@@ -126,6 +132,8 @@ function SunmedxWorkspace() {
   const [domains, setDomains] = useState<DomainConfig[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<DeliveryLog[]>([]);
   const [bookingProfile, setBookingProfile] = useState<BookingProfile | null>(null);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
@@ -359,6 +367,25 @@ function SunmedxWorkspace() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/driveFiles`)
     );
 
+    const unsubContacts = onSnapshot(
+      query(collection(db, 'users', uid, 'contacts'), limit(LIMITS.MAX_CONTACTS_CAP)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Contact, 'id'>) }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setContacts(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/contacts`)
+    );
+
+    const unsubCampaigns = onSnapshot(
+      query(collection(db, 'users', uid, 'campaigns'), orderBy('createdAt', 'desc'), limit(40)),
+      (snap) => {
+        setCampaigns(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Campaign, 'id'>) })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/campaigns`)
+    );
+
     const unsubLogs = onSnapshot(
       query(collection(db, 'users', uid, 'deliveryLogs'), orderBy('createdAt', 'desc'), limit(40)),
       (snap) => {
@@ -452,6 +479,8 @@ function SunmedxWorkspace() {
       unsubMsgs();
       unsubEvents();
       unsubDrive();
+      unsubContacts();
+      unsubCampaigns();
       unsubLogs();
       unsubBookingProfile();
       unsubAdmins();
@@ -924,6 +953,29 @@ function SunmedxWorkspace() {
     await syncInboundQueue(false);
   }, [syncInboundQueue]);
 
+  const syncedOptOutCountRef = useRef<string>('');
+  const syncCampaignOptOuts = useCallback(
+    async (silent = false) => {
+      if (!uid || !user?.emailVerified || contacts.length === 0) return;
+      const optOuts = await fetchCampaignOptOuts();
+      const updatedCount = await reconcileCampaignOptOuts(uid, contacts, optOuts);
+      if (updatedCount > 0) {
+        notify('info', `Updated ${updatedCount} contact${updatedCount === 1 ? '' : 's'} unsubscribed via link.`);
+      } else if (!silent) {
+        notify('info', `Opt-out list synced (${optOuts.length} total opt-outs).`);
+      }
+    },
+    [uid, user?.emailVerified, contacts, notify]
+  );
+
+  useEffect(() => {
+    if (!uid || !user?.emailVerified || contacts.length === 0) return;
+    const key = `${uid}:${contacts.length}`;
+    if (syncedOptOutCountRef.current === key) return;
+    syncedOptOutCountRef.current = key;
+    void syncCampaignOptOuts(true);
+  }, [uid, user?.emailVerified, contacts.length, syncCampaignOptOuts]);
+
   if (checkingFirebase) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
@@ -1012,6 +1064,7 @@ function SunmedxWorkspace() {
     { id: 'mail', label: 'Mail', icon: <Mail className="w-4 h-4" /> },
     { id: 'calendar', label: 'Calendar', icon: <Calendar className="w-4 h-4" /> },
     { id: 'drive', label: 'Drive', icon: <FolderKanban className="w-4 h-4" /> },
+    { id: 'contacts', label: 'Contacts', icon: <Users className="w-4 h-4" /> },
     { id: 'billing', label: 'Plans & Billing', icon: <CreditCard className="w-4 h-4" /> },
     { id: 'admin', label: isAdmin ? 'Admin Control' : 'Domain & Relay', icon: <ShieldCheck className="w-4 h-4" /> },
   ];
@@ -1302,6 +1355,20 @@ function SunmedxWorkspace() {
                 setComposeState({ open: true, attachment: file })
               }
               onOpenPublicShare={(shareSlug) => navigate(`/share/${shareSlug}`)}
+              onNotify={notify}
+            />
+          )}
+
+          {section === 'contacts' && (
+            <ContactsMarketingView
+              profile={profile}
+              contacts={contacts}
+              campaigns={campaigns}
+              mailboxRoutes={mailboxRoutes}
+              serverStatus={serverStatus}
+              searchQuery={searchQuery}
+              loading={loadingData}
+              onSyncOptOuts={() => syncCampaignOptOuts(false)}
               onNotify={notify}
             />
           )}

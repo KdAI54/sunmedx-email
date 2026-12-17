@@ -50,6 +50,13 @@ const ROADMAP_STREAMS = [
     impact: 'Expands ARPU without forcing full enterprise contracts.',
   },
   {
+    stream: 'Contacts, CSV Segmentation & Broadcast Campaigns',
+    status: 'Live in Product',
+    tier: 'All Tiers (<500)',
+    model: 'Owner-scoped Contacts CRM with CSV import, tag filtering, {{name}}/{{company}} personalization, one-click unsubscribe, and upgradeable RelayDriver.',
+    impact: 'Replaces external newsletter tools for clinic updates & lead follow-up using Brevo/Resend today and Amazon SES/Cloudflare Paid later.',
+  },
+  {
     stream: 'Verified Patient Intake Forms + WhatsApp/SMS Reminders',
     status: 'Planned Q3',
     tier: 'Team Add-on',
@@ -85,8 +92,13 @@ Reserved Email-Free Root Domain: sunmedx.sbs
 - Pro: ${formatPlanPrice('pro', 'INR', gatewayCatalog)}/mo (${formatPlanPrice('pro', 'USD', gatewayCatalog)}/mo USD) — ${PLAN_CATALOG.pro.maxMailboxes} mailboxes, ${PLAN_CATALOG.pro.maxCustomDomains} custom domain, ${PLAN_CATALOG.pro.driveLabel} Drive, AI Copilot, Booking Deposits, White-Label Portals
 - Team / Clinic: ${formatPlanPrice('team', 'INR', gatewayCatalog)}/mo (${formatPlanPrice('team', 'USD', gatewayCatalog)}/mo USD) — ${PLAN_CATALOG.team.maxMailboxes} mailboxes, ${PLAN_CATALOG.team.maxCustomDomains} custom domains, ${PLAN_CATALOG.team.driveLabel} Drive
 
-## 4. Server Environment Secrets & Webhook Endpoints
-- Mail Relay: RESEND_API_KEY, BREVO_API_KEY, INBOUND_WEBHOOK_SECRET, BREVO_WEBHOOK_SECRET
+## 4. Contacts, CSV Campaigns & Upgradeable Delivery Engine
+- Audience Capacity: Up to 500 contacts per owner in users/{uid}/contacts with tag segmentation, subscription toggle, and RFC-4180 CSV import/export.
+- Campaign Engine: Paced batch dispatch (/api/campaigns/send-batch, max 25/batch) with signed one-click unsubscribe (/api/campaigns/unsubscribe) and DO opt-out persistence.
+- Upgradeable RelayDriver: Phase 1 active on Brevo / Resend / Cloudflare; Phase 2-3 ready for Amazon SES (AWS_SES_*) or Cloudflare Workers Paid Email Service.
+
+## 5. Server Environment Secrets & Webhook Endpoints
+- Mail & Campaign Relay: RESEND_API_KEY, BREVO_API_KEY, INBOUND_WEBHOOK_SECRET, BREVO_WEBHOOK_SECRET
 - Razorpay (India): RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET -> ${appBaseUrl}/api/webhooks/razorpay
 - Stripe (Global): STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET -> ${appBaseUrl}/api/webhooks/stripe
 - PayPal (Global): PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, PAYPAL_MODE -> ${appBaseUrl}/api/webhooks/paypal
@@ -180,6 +192,11 @@ Reserved Email-Free Root Domain: sunmedx.sbs
                 <td className="py-2.5 px-3 font-medium text-slate-900">Bookings &amp; Cloud Drive</td>
                 <td className="py-2.5 px-3">Public <code className="font-mono">/book/:slug</code> &amp; <code className="font-mono">/share/:slug</code>; Pro/Team unlock paid deposits &amp; white-label portals.</td>
                 <td className="py-2.5 px-3">Full quota bypass + portal capabilities + admin audit visibility.</td>
+              </tr>
+              <tr>
+                <td className="py-2.5 px-3 font-medium text-slate-900">Contacts &amp; CSV Campaigns</td>
+                <td className="py-2.5 px-3">Own up to 500 contacts, tag segments, CSV import/export, one-click unsubscribe, and paced relay broadcasts.</td>
+                <td className="py-2.5 px-3">Monitors DNS/SPF/DKIM/DMARC readiness checklist &amp; Phase 1 -&gt; Phase 2-3 relay driver upgrades.</td>
               </tr>
             </tbody>
           </table>
