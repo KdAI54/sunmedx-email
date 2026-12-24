@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -30,8 +30,10 @@ import {
   deleteDomainConfig,
   deleteMailboxRoute,
   dispatchMailViaApi,
+  fetchAllSubscriptionsAdmin,
   fetchAllUsersAdmin,
   grantAdminAccess,
+  isBootstrapAdminEmail,
   PRIMARY_ADMIN_EMAIL,
   PRIMARY_OWNER_NAME,
   provisionEnquiryWorkspace,
@@ -188,7 +190,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   // Users roster + Domain Enquiries + Subscriber Routes
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [subscriptionsByUid, setSubscriptionsByUid] = useState<Record<string, WorkspaceSubscription>>({});
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [rosterError, setRosterError] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [userPlanFilter, setUserPlanFilter] = useState<'all' | PlanTier>('all');
   const [enquiryFilter, setEnquiryFilter] = useState<'all' | EnquiryStatus>('all');
   const [enquirySearch, setEnquirySearch] = useState('');
   const [selectedEnquiryId, setSelectedEnquiryId] = useState<string>('');
@@ -208,6 +214,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [routeEmail, setRouteEmail] = useState('');
   const [routeOwnerUid, setRouteOwnerUid] = useState('');
   const [savingManualRoute, setSavingManualRoute] = useState(false);
+  const planFormRef = useRef<HTMLFormElement | null>(null);
+  const routeFormRef = useRef<HTMLFormElement | null>(null);
 
   // Payment Gateways Catalog state
   const [catalogDraft, setCatalogDraft] = useState<GatewayCatalog>(
@@ -290,22 +298,133 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
+  const loadAdminRoster = useCallback(
+    async (showToast = false) => {
+      if (!isAdmin) return;
+      setLoadingUsers(true);
+      setRosterError('');
+      try {
+        const [users, subs] = await Promise.all([
+          fetchAllUsersAdmin(),
+          fetchAllSubscriptionsAdmin(),
+        ]);
+        const subMap: Record<string, WorkspaceSubscription> = {};
+        for (const s of subs) {
+          if (s.uid) subMap[s.uid] = s;
+        }
+        setUsersList(users);
+        setSubscriptionsByUid(subMap);
+        if (users[0]) {
+          setPlanTargetUid((prev) => prev || users[0].uid);
+          setRouteOwnerUid((prev) => prev || users[0].uid);
+        }
+        if (showToast) {
+          onNotify('success', `Refreshed ${users.length} registered user record${users.length === 1 ? '' : 's'}.`);
+        }
+      } catch (err) {
+        setRosterError(err instanceof Error ? err.message : 'Unable to load registered users.');
+      } finally {
+        setLoadingUsers(false);
+      }
+    },
+    [isAdmin, onNotify]
+  );
+
   useEffect(() => {
     if (!isAdmin) return;
-    setLoadingUsers(true);
-    fetchAllUsersAdmin()
-      .then((list) => {
-        setUsersList(list);
-        if (!planTargetUid && list[0]) {
-          setPlanTargetUid(list[0].uid);
-          setRouteOwnerUid(list[0].uid);
-        }
+    void loadAdminRoster(false);
+  }, [isAdmin, loadAdminRoster]);
+
+  const timestampToMillis = (ts: unknown): number => {
+    if (!ts) return 0;
+    if (ts instanceof Date) return ts.getTime();
+    if (
+      typeof ts === 'object' &&
+      ts !== null &&
+      'toDate' in ts &&
+      typeof (ts as { toDate: () => Date }).toDate === 'function'
+    ) {
+      return (ts as { toDate: () => Date }).toDate().getTime();
+    }
+    if (typeof ts === 'string' || typeof ts === 'number') {
+      const parsed = new Date(ts).getTime();
+      return Number.isNaN(parsed) ? 0 : parsed;
+    }
+    return 0;
+  };
+
+  const registeredUserRows = useMemo(() => {
+    return usersList
+      .map((u) => {
+        const sub = subscriptionsByUid[u.uid] || null;
+        const planTier: PlanTier = sub?.planTier ?? 'starter';
+        const billingStatus: BillingStatus = sub?.billingStatus ?? 'free';
+        const isRowAdmin =
+          isBootstrapAdminEmail(u.email) ||
+          admins.some(
+            (a) => a.uid === u.uid || (a.email && a.email.toLowerCase() === u.email.toLowerCase())
+          );
+        const routes = mailboxRoutes.filter((r) => r.ownerUid === u.uid);
+        const activeRouteCount = routes.filter((r) => r.status === 'active').length;
+        const createdMs = timestampToMillis(u.createdAt);
+        return {
+          user: u,
+          planTier,
+          billingStatus,
+          isRowAdmin,
+          routes,
+          activeRouteCount,
+          primaryRoute: routes[0]?.email || '',
+          createdMs,
+        };
       })
-      .catch(() => {
-        // Non-fatal
-      })
-      .finally(() => setLoadingUsers(false));
-  }, [isAdmin, planTargetUid]);
+      .sort((a, b) => b.createdMs - a.createdMs || a.user.email.localeCompare(b.user.email));
+  }, [usersList, subscriptionsByUid, admins, mailboxRoutes]);
+
+  const filteredRegisteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return registeredUserRows.filter((row) => {
+      if (userPlanFilter !== 'all' && row.planTier !== userPlanFilter) return false;
+      if (!q) return true;
+      return (
+        row.user.displayName.toLowerCase().includes(q) ||
+        row.user.email.toLowerCase().includes(q) ||
+        row.user.uid.toLowerCase().includes(q) ||
+        row.routes.some((r) => r.email.toLowerCase().includes(q))
+      );
+    });
+  }, [registeredUserRows, userPlanFilter, userSearch]);
+
+  const rosterStats = useMemo(() => {
+    let paidActive = 0;
+    let activeRoutes = 0;
+    let superAdmins = 0;
+    for (const row of registeredUserRows) {
+      if (row.planTier !== 'starter' && row.billingStatus === 'active') paidActive += 1;
+      if (row.activeRouteCount > 0) activeRoutes += 1;
+      if (row.isRowAdmin) superAdmins += 1;
+    }
+    return {
+      total: registeredUserRows.length,
+      paidActive,
+      activeRoutes,
+      superAdmins,
+    };
+  }, [registeredUserRows]);
+
+  const handleJumpToManagePlan = (row: (typeof registeredUserRows)[number]) => {
+    setPlanTargetUid(row.user.uid);
+    setPlanTargetTier(row.planTier);
+    setPlanTargetStatus(row.billingStatus);
+    planFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    onNotify('info', `Loaded ${row.user.email} into plan editor.`);
+  };
+
+  const handleJumpToAssignRoute = (row: (typeof registeredUserRows)[number]) => {
+    setRouteOwnerUid(row.user.uid);
+    routeFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    onNotify('info', `Selected ${row.user.email} for inbound route assignment.`);
+  };
 
   const selectedEnquiry = useMemo(
     () => enquiries.find((e) => e.id === selectedEnquiryId) || enquiries[0] || null,
@@ -504,7 +623,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           });
         }
       }
-      await onRefreshBilling();
+      await Promise.all([onRefreshBilling(), loadAdminRoster(false)]);
       onNotify('success', `Updated subscription tier to ${planTargetTier.toUpperCase()}.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to update subscriber plan.');
@@ -1645,8 +1764,255 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {effectiveTab === 'plans' && isAdmin && (
         <div className="space-y-5">
+          {/* KPI Snapshot */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">Registered Users</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                  {rosterStats.total}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {rosterStats.total >= 100 ? 'cap 100 reached' : 'of 100 loaded'}
+                </span>
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">Paid Active Plans</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-xl font-semibold text-[#211D70] tabular-nums">
+                  {rosterStats.paidActive}
+                </span>
+                <span className="text-[11px] text-slate-400">Pro / Team</span>
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">Active Mailbox Owners</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-xl font-semibold text-teal-700 tabular-nums">
+                  {rosterStats.activeRoutes}
+                </span>
+                <span className="text-[11px] text-slate-400">with route</span>
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">Super Admins</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                  {rosterStats.superAdmins}
+                </span>
+                <span className="text-[11px] text-slate-400">unlimited quota</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Dedicated Registered Users Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[#211D70] shrink-0" />
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    Registered Users ({filteredRegisteredUsers.length}
+                    {filteredRegisteredUsers.length !== rosterStats.total ? ` of ${rosterStats.total}` : ''})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    New Google and email sign-ups appear here from Firestore <code className="font-mono">users</code> · joined with <code className="font-mono">subscriptions</code> &amp; <code className="font-mono">mailboxRoutes</code>.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search name, email, UID, route..."
+                    className="w-full sm:w-56 pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#211D70]"
+                  />
+                </div>
+                <select
+                  value={userPlanFilter}
+                  onChange={(e) => setUserPlanFilter(e.target.value as 'all' | PlanTier)}
+                  aria-label="Filter users by plan"
+                  className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700"
+                >
+                  <option value="all">All Plans</option>
+                  <option value="starter">Starter</option>
+                  <option value="pro">Pro</option>
+                  <option value="team">Team</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void loadAdminRoster(true)}
+                  disabled={loadingUsers}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            {rosterError ? (
+              <div className="p-6 text-center text-xs text-red-600">{rosterError}</div>
+            ) : loadingUsers && usersList.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">Loading registered users...</div>
+            ) : filteredRegisteredUsers.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                {usersList.length === 0
+                  ? 'No registered user profiles found yet.'
+                  : 'No users match the current search or plan filter.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                      <th className="py-2.5 px-4 font-medium">User</th>
+                      <th className="py-2.5 px-3 font-medium">Role</th>
+                      <th className="py-2.5 px-3 font-medium">Plan &amp; Status</th>
+                      <th className="py-2.5 px-3 font-medium">Mailboxes</th>
+                      <th className="py-2.5 px-3 font-medium">Route Status</th>
+                      <th className="py-2.5 px-3 font-medium">Signed Up</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredRegisteredUsers.map((row) => {
+                      const uidCopyKey = `uid_${row.user.uid}`;
+                      const hasSuspendedOnly = row.routes.length > 0 && row.activeRouteCount === 0;
+                      return (
+                        <tr key={row.user.uid} className="hover:bg-slate-50/80 align-top">
+                          <td className="py-3 px-4 min-w-[200px]">
+                            <div className="font-medium text-slate-900">
+                              {row.user.displayName || 'Workspace Member'}
+                            </div>
+                            <div className="text-[11px] text-slate-600">{row.user.email}</div>
+                            <div className="mt-0.5 flex items-center gap-1 text-[10px] font-mono text-slate-400">
+                              <span>{row.user.uid.slice(0, 12)}...</span>
+                              <button
+                                type="button"
+                                onClick={() => void copyText(uidCopyKey, row.user.uid)}
+                                title="Copy full UID"
+                                className="hover:text-[#211D70] cursor-pointer"
+                              >
+                                {copiedId === uidCopyKey ? (
+                                  <Check className="w-3 h-3 text-teal-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span
+                              className={`font-medium ${
+                                row.isRowAdmin ? 'text-[#211D70]' : 'text-slate-600'
+                              }`}
+                            >
+                              {row.isRowAdmin ? 'Super Admin' : 'Subscriber'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`font-semibold uppercase tracking-wide text-[11px] ${
+                                  row.planTier === 'team'
+                                    ? 'text-[#211D70]'
+                                    : row.planTier === 'pro'
+                                    ? 'text-indigo-700'
+                                    : 'text-slate-700'
+                                }`}
+                              >
+                                {row.planTier}
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span
+                                className={
+                                  row.billingStatus === 'active'
+                                    ? 'text-teal-700 font-medium'
+                                    : row.billingStatus === 'past_due'
+                                    ? 'text-amber-700 font-medium'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {row.billingStatus}
+                              </span>
+                            </div>
+                            {row.isRowAdmin && (
+                              <div className="text-[10px] text-slate-400">Unlimited quota</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 min-w-[170px]">
+                            <div className="text-slate-700 tabular-nums">
+                              {row.routes.length === 0
+                                ? '0 routes'
+                                : `${row.routes.length} route${row.routes.length === 1 ? '' : 's'}`}
+                            </div>
+                            {row.primaryRoute ? (
+                              <div className="font-mono text-[11px] text-slate-500 truncate max-w-[210px]">
+                                {row.primaryRoute}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-slate-400">None claimed yet</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span
+                              className={`font-medium ${
+                                row.activeRouteCount > 0
+                                  ? 'text-teal-700'
+                                  : hasSuspendedOnly
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {row.activeRouteCount > 0
+                                ? 'Route Active'
+                                : hasSuspendedOnly
+                                ? 'Route Suspended'
+                                : 'Pending Route'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap text-slate-600 tabular-nums">
+                            {row.user.createdAt ? formatTimestamp(row.user.createdAt) : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToManagePlan(row)}
+                                className="font-medium text-[#211D70] hover:underline cursor-pointer"
+                              >
+                                Manage Plan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToAssignRoute(row)}
+                                className="font-medium text-teal-700 hover:underline cursor-pointer"
+                              >
+                                Assign Route
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="px-5 py-2.5 border-t border-slate-100 bg-slate-50/60 text-[11px] text-slate-500">
+              Non-admin accounts must verify their email before claiming a mailbox route (<span className="font-medium text-slate-600">Route Active</span>). For raw Auth verification flags or accounts beyond the first 100 profiles, open Firebase Console → Authentication → Users.
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form
+              ref={planFormRef}
               onSubmit={handleAssignUserPlan}
               className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
             >
@@ -1715,6 +2081,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </form>
 
             <form
+              ref={routeFormRef}
               onSubmit={handleAssignManualRoute}
               className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
             >

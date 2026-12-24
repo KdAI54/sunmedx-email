@@ -1673,10 +1673,19 @@ export async function provisionEnquiryWorkspace(params: {
 
 export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(50)));
+    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
     return snap.docs.map((d) => d.data() as UserProfile);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+export async function fetchAllSubscriptionsAdmin(): Promise<WorkspaceSubscription[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'subscriptions'), limit(100)));
+    return snap.docs.map((d) => d.data() as WorkspaceSubscription);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'subscriptions');
   }
 }
 
