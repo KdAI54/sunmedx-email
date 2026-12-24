@@ -360,6 +360,23 @@ export interface CampaignBatchRecipientResult {
   planRestricted?: boolean;
 }
 
+export type TemplateCategory = 'clinical' | 'marketing' | 'follow_up' | 'onboarding' | 'general';
+
+export interface EmailTemplate {
+  id: string;
+  ownerUid: string;
+  name: string;
+  category: TemplateCategory;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  mergeTags: string[];
+  usageCount: number;
+  isBuiltIn?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface CampaignOptOutRecord {
   email: string;
   unsubscribedAt: string;

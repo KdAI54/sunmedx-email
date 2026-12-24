@@ -89,6 +89,7 @@ import type {
   DomainConfig,
   DomainEnquiry,
   DriveFile,
+  EmailTemplate,
   GatewayCatalog,
   MailboxRoute,
   MailFolder,
@@ -134,6 +135,7 @@ function SunmedxWorkspace() {
   const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [emailTemplates, setEmailTemplates] = useState<EmailTemplate[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<DeliveryLog[]>([]);
   const [bookingProfile, setBookingProfile] = useState<BookingProfile | null>(null);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
@@ -386,6 +388,14 @@ function SunmedxWorkspace() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/campaigns`)
     );
 
+    const unsubTemplates = onSnapshot(
+      query(collection(db, 'users', uid, 'emailTemplates'), orderBy('updatedAt', 'desc'), limit(LIMITS.MAX_TEMPLATES_CAP)),
+      (snap) => {
+        setEmailTemplates(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EmailTemplate, 'id'>) })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/emailTemplates`)
+    );
+
     const unsubLogs = onSnapshot(
       query(collection(db, 'users', uid, 'deliveryLogs'), orderBy('createdAt', 'desc'), limit(40)),
       (snap) => {
@@ -481,6 +491,7 @@ function SunmedxWorkspace() {
       unsubDrive();
       unsubContacts();
       unsubCampaigns();
+      unsubTemplates();
       unsubLogs();
       unsubBookingProfile();
       unsubAdmins();
@@ -1364,6 +1375,7 @@ function SunmedxWorkspace() {
               profile={profile}
               contacts={contacts}
               campaigns={campaigns}
+              templates={emailTemplates}
               mailboxRoutes={mailboxRoutes}
               serverStatus={serverStatus}
               searchQuery={searchQuery}
@@ -1426,6 +1438,8 @@ function SunmedxWorkspace() {
           profile={profile}
           mailboxRoutes={userOwnedRoutes}
           driveFiles={driveFiles}
+          templates={emailTemplates}
+          contacts={contacts}
           serverStatus={serverStatus}
           defaultProvider={preferredProvider}
           replyTo={composeState.replyTo}

@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   CheckCircle2,
   Download,
   Edit3,
   FileSpreadsheet,
+  LayoutTemplate,
   Loader2,
   MailCheck,
   Plus,
@@ -17,11 +19,18 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { htmlToPlainText, sanitizeEmailHtml } from '../lib/htmlSanitizer';
+import { htmlToPlainText, plainTextToSafeHtml, sanitizeEmailHtml } from '../lib/htmlSanitizer';
+import {
+  BUILTIN_EMAIL_TEMPLATES,
+  getFormattedToday,
+  interpolateTemplate,
+  MERGE_TAGS,
+} from '../lib/templates';
 import { formatTimestamp, LIMITS, randomId, REGEX } from '../lib/validators';
 import {
   deleteContact,
   importContactsCsvBatch,
+  incrementEmailTemplateUsage,
   markContactsLastContacted,
   recordDeliveryLog,
   saveCampaignRecord,
@@ -33,16 +42,19 @@ import {
 import type {
   Campaign,
   Contact,
+  EmailTemplate,
   MailboxRoute,
   MailServerStatus,
   OutboundProvider,
   UserProfile,
 } from '../types/workspace';
+import { TemplateLibraryModal, type TemplateLibraryDraft } from './TemplateLibraryModal';
 
 interface ContactsMarketingViewProps {
   profile: UserProfile;
   contacts: Contact[];
   campaigns: Campaign[];
+  templates?: EmailTemplate[];
   mailboxRoutes: MailboxRoute[];
   serverStatus: MailServerStatus;
   searchQuery: string;
@@ -124,20 +136,11 @@ function autoDetectCsvColumn(headers: string[], candidates: string[]): number {
   return -1;
 }
 
-function interpolatePreview(
-  template: string,
-  sample: { name: string; company: string; email: string }
-): string {
-  return template
-    .replace(/\{\{\s*name\s*\}\}/gi, sample.name || 'there')
-    .replace(/\{\{\s*company\s*\}\}/gi, sample.company || 'your team')
-    .replace(/\{\{\s*email\s*\}\}/gi, sample.email || 'patient@clinic.org');
-}
-
 export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
   profile,
   contacts,
   campaigns,
+  templates = [],
   mailboxRoutes,
   serverStatus,
   searchQuery,
@@ -199,6 +202,10 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
   const [editorMode, setEditorMode] = useState<'html' | 'text'>('html');
   const [includeUnsubscribe, setIncludeUnsubscribe] = useState(true);
   const [sendingCampaign, setSendingCampaign] = useState(false);
+  const [showTemplateLibrary, setShowTemplateLibrary] = useState(false);
+  const [templateEditorDraft, setTemplateEditorDraft] = useState<TemplateLibraryDraft | null>(null);
+  const campaignSubjectInputRef = useRef<HTMLInputElement | null>(null);
+  const campaignBodyAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [batchProgress, setBatchProgress] = useState<{
     total: number;
     processed: number;
@@ -207,6 +214,69 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
     failed: number;
     lastNote: string;
   } | null>(null);
+
+  const allCampaignTemplates = useMemo(
+    () => [...templates, ...BUILTIN_EMAIL_TEMPLATES],
+    [templates]
+  );
+
+  const handleApplyCampaignTemplate = (tpl: EmailTemplate) => {
+    setCampaignSubject(tpl.subject);
+    const cleanHtml = sanitizeEmailHtml(tpl.bodyHtml || plainTextToSafeHtml(tpl.bodyText));
+    const cleanText = tpl.bodyText || htmlToPlainText(cleanHtml);
+    setCampaignHtml(cleanHtml);
+    setCampaignText(cleanText);
+    setShowTemplateLibrary(false);
+    setTemplateEditorDraft(null);
+    void incrementEmailTemplateUsage(profile.uid, tpl);
+    onNotify('info', `Loaded template "${tpl.name}" with dynamic merge tags.`);
+  };
+
+  const handleInsertCampaignTag = (target: 'subject' | 'body', token: string) => {
+    if (target === 'subject') {
+      const el = campaignSubjectInputRef.current;
+      const start = el?.selectionStart ?? campaignSubject.length;
+      const end = el?.selectionEnd ?? campaignSubject.length;
+      const next = `${campaignSubject.slice(0, start)}${token}${campaignSubject.slice(end)}`;
+      setCampaignSubject(next);
+      window.requestAnimationFrame(() => {
+        el?.focus();
+        el?.setSelectionRange(start + token.length, start + token.length);
+      });
+      return;
+    }
+
+    const current = editorMode === 'html' ? campaignHtml : campaignText;
+    const el = campaignBodyAreaRef.current;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    const next = `${current.slice(0, start)}${token}${current.slice(end)}`;
+    if (editorMode === 'html') {
+      setCampaignHtml(next);
+    } else {
+      setCampaignText(next);
+    }
+    window.requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + token.length, start + token.length);
+    });
+  };
+
+  const handleOpenSaveCampaignTemplate = () => {
+    const cleanHtml =
+      editorMode === 'html'
+        ? sanitizeEmailHtml(campaignHtml)
+        : sanitizeEmailHtml(plainTextToSafeHtml(campaignText));
+    const cleanText = editorMode === 'text' ? campaignText : htmlToPlainText(cleanHtml);
+    setTemplateEditorDraft({
+      name: campaignName.trim(),
+      category: 'marketing',
+      subject: campaignSubject.trim(),
+      bodyHtml: cleanHtml,
+      bodyText: cleanText,
+    });
+    setShowTemplateLibrary(true);
+  };
 
   const effectiveFromEmail = ownedActiveSenders.includes(campaignFromEmail)
     ? campaignFromEmail
@@ -633,11 +703,21 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
     company: 'RMG Hospital',
     email: 'ananya@rmghospital.org',
   };
-  const previewSubject = interpolatePreview(campaignSubject, previewSample);
+  const previewMergeCtx = useMemo(
+    () => ({
+      name: previewSample.name,
+      company: previewSample.company,
+      email: previewSample.email,
+      senderName: profile.displayName || 'Sunmedx Care Team',
+      date: getFormattedToday(),
+    }),
+    [previewSample.name, previewSample.company, previewSample.email, profile.displayName]
+  );
+  const previewSubject = interpolateTemplate(campaignSubject, previewMergeCtx, false);
   const previewHtmlClean = useMemo(
     () =>
       sanitizeEmailHtml(
-        interpolatePreview(
+        interpolateTemplate(
           editorMode === 'html'
             ? campaignHtml
             : campaignText
@@ -645,10 +725,11 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
                 .replace(/\n/g, '<br/>'),
-          previewSample
+          previewMergeCtx,
+          true
         )
       ),
-    [campaignHtml, campaignText, editorMode, previewSample]
+    [campaignHtml, campaignText, editorMode, previewMergeCtx]
   );
 
   const activeRelaySummary = serverStatus.brevoConfigured
@@ -1046,27 +1127,78 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
                 </div>
               </div>
 
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const picked = allCampaignTemplates.find((t) => t.id === e.target.value);
+                      if (picked) handleApplyCampaignTemplate(picked);
+                    }}
+                    aria-label="Load campaign template"
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 max-w-[200px]"
+                  >
+                    <option value="">Load Template...</option>
+                    {templates.length > 0 && (
+                      <optgroup label="My Saved Templates">
+                        {templates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Built-in Starters">
+                      {BUILTIN_EMAIL_TEMPLATES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTemplateEditorDraft(null);
+                      setShowTemplateLibrary(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#211D70] bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5" />
+                    <span>Template Library{templates.length > 0 ? ` (${templates.length})` : ''}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleOpenSaveCampaignTemplate}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Save as Template</span>
+                </button>
+              </div>
+
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="text-xs font-semibold text-slate-700">Subject Line</label>
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setCampaignSubject((s) => `${s} {{name}}`)}
-                      className="px-1.5 py-0.5 border border-slate-200 rounded text-slate-600 hover:bg-slate-50 cursor-pointer font-mono"
-                    >
-                      +&#123;&#123;name&#125;&#125;
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCampaignSubject((s) => `${s} {{company}}`)}
-                      className="px-1.5 py-0.5 border border-slate-200 rounded text-slate-600 hover:bg-slate-50 cursor-pointer font-mono"
-                    >
-                      +&#123;&#123;company&#125;&#125;
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                    {MERGE_TAGS.map((tag) => (
+                      <button
+                        key={tag.key}
+                        type="button"
+                        onClick={() => handleInsertCampaignTag('subject', tag.token)}
+                        title={tag.description}
+                        className="px-1.5 py-0.5 border border-slate-200 rounded text-slate-600 hover:bg-slate-50 cursor-pointer font-mono text-[10px]"
+                      >
+                        +{tag.token}
+                      </button>
+                    ))}
                   </div>
                 </div>
                 <input
+                  ref={campaignSubjectInputRef}
                   type="text"
                   value={campaignSubject}
                   onChange={(e) => setCampaignSubject(e.target.value)}
@@ -1098,34 +1230,24 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        editorMode === 'html'
-                          ? setCampaignHtml((v) => `${v} {{name}}`)
-                          : setCampaignText((v) => `${v} {{name}}`)
-                      }
-                      className="px-2 py-0.5 border border-slate-200 rounded text-slate-600 hover:bg-slate-50 cursor-pointer font-mono"
-                    >
-                      &#123;&#123;name&#125;&#125;
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        editorMode === 'html'
-                          ? setCampaignHtml((v) => `${v} {{company}}`)
-                          : setCampaignText((v) => `${v} {{company}}`)
-                      }
-                      className="px-2 py-0.5 border border-slate-200 rounded text-slate-600 hover:bg-slate-50 cursor-pointer font-mono"
-                    >
-                      &#123;&#123;company&#125;&#125;
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                    {MERGE_TAGS.map((tag) => (
+                      <button
+                        key={tag.key}
+                        type="button"
+                        onClick={() => handleInsertCampaignTag('body', tag.token)}
+                        title={tag.description}
+                        className="px-1.5 py-0.5 border border-slate-200 rounded text-slate-600 hover:bg-slate-50 cursor-pointer font-mono text-[10px]"
+                      >
+                        {tag.token}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
                 {editorMode === 'html' ? (
                   <textarea
+                    ref={campaignBodyAreaRef}
                     rows={8}
                     value={campaignHtml}
                     onChange={(e) => setCampaignHtml(e.target.value)}
@@ -1133,6 +1255,7 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
                   />
                 ) : (
                   <textarea
+                    ref={campaignBodyAreaRef}
                     rows={8}
                     value={campaignText}
                     onChange={(e) => setCampaignText(e.target.value)}
@@ -1619,6 +1742,28 @@ export const ContactsMarketingView: React.FC<ContactsMarketingViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showTemplateLibrary && (
+        <TemplateLibraryModal
+          uid={profile.uid}
+          senderName={profile.displayName || 'Sunmedx Care Team'}
+          mode="campaign"
+          customTemplates={templates}
+          sampleRecipient={{
+            name: previewSample.name,
+            company: previewSample.company,
+            email: previewSample.email,
+          }}
+          startInEditor={Boolean(templateEditorDraft)}
+          initialDraft={templateEditorDraft}
+          onApplyTemplate={handleApplyCampaignTemplate}
+          onClose={() => {
+            setShowTemplateLibrary(false);
+            setTemplateEditorDraft(null);
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

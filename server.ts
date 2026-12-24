@@ -2167,19 +2167,29 @@ async function createServer() {
 
   const interpolateDevCampaignTemplate = (
     templateStr: string,
-    recipient: { email: string; name: string; company: string },
+    recipient: { email: string; name: string; company: string; senderName?: string },
     escapeValues: boolean
   ): string => {
     const rawName = recipient.name.trim() || 'there';
     const rawCompany = recipient.company.trim() || 'your team';
     const rawEmail = recipient.email.trim();
+    const rawSender = (recipient.senderName || '').trim() || 'Sunmedx Care Team';
+    const rawDate = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
     const safeName = escapeValues ? escapeServerHtml(rawName) : rawName;
     const safeCompany = escapeValues ? escapeServerHtml(rawCompany) : rawCompany;
     const safeEmail = escapeValues ? escapeServerHtml(rawEmail) : rawEmail;
+    const safeSender = escapeValues ? escapeServerHtml(rawSender) : rawSender;
+    const safeDate = escapeValues ? escapeServerHtml(rawDate) : rawDate;
     return templateStr
       .replace(/\{\{\s*name\s*\}\}/gi, safeName)
       .replace(/\{\{\s*company\s*\}\}/gi, safeCompany)
-      .replace(/\{\{\s*email\s*\}\}/gi, safeEmail);
+      .replace(/\{\{\s*email\s*\}\}/gi, safeEmail)
+      .replace(/\{\{\s*sender_name\s*\}\}/gi, safeSender)
+      .replace(/\{\{\s*date\s*\}\}/gi, safeDate);
   };
 
   const dispatchDevCampaignViaRelayDriver = async (params: {
@@ -2408,7 +2418,7 @@ async function createServer() {
           continue;
         }
 
-        const recipientCtx = { email: toEmail, name, company };
+        const recipientCtx = { email: toEmail, name, company, senderName: fromName };
         const resolvedSubject = interpolateDevCampaignTemplate(subjectTemplate, recipientCtx, false);
         let resolvedText = interpolateDevCampaignTemplate(textTemplate, recipientCtx, false);
         let resolvedHtml = htmlTemplate ? interpolateDevCampaignTemplate(htmlTemplate, recipientCtx, true) : '';

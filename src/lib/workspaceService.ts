@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   orderBy,
   query,
@@ -17,6 +18,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { htmlToPlainText, sanitizeEmailHtml } from './htmlSanitizer';
 import { getPlanDefinition, PLAN_CATALOG } from './plans';
+import { extractMergeTags } from './templates';
 import {
   clampStr,
   emailToRouteDocId,
@@ -47,6 +49,7 @@ import type {
   DomainConfig,
   DomainEnquiry,
   DriveFile,
+  EmailTemplate,
   EnquiryStatus,
   GatewayCatalog,
   InboxDensity,
@@ -57,6 +60,7 @@ import type {
   PaymentGatewayId,
   PlanTier,
   PublicShare,
+  TemplateCategory,
   UserProfile,
   WorkspaceSubscription,
 } from '../types/workspace';
@@ -2509,4 +2513,118 @@ export async function sendCampaignBatchViaApi(params: {
     };
     results?: CampaignBatchRecipientResult[];
   };
+}
+
+export async function saveEmailTemplate(
+  uid: string,
+  input: {
+    name: string;
+    category: TemplateCategory;
+    subject: string;
+    bodyHtml: string;
+    bodyText: string;
+  },
+  explicitId?: string
+): Promise<string> {
+  const id = explicitId && REGEX.ID.test(explicitId) ? explicitId : randomId('tpl');
+  const cleanName = clampStr(input.name, LIMITS.TEMPLATE_NAME_MAX);
+  const cleanSubject = clampStr(input.subject, LIMITS.SUBJECT_MAX);
+  if (!cleanName) throw new Error('Template name is required.');
+  if (!cleanSubject) throw new Error('Template subject is required.');
+
+  const cleanHtml = clampStr(sanitizeEmailHtml(input.bodyHtml || ''), LIMITS.BODY_HTML_MAX);
+  const cleanText = clampStr(
+    input.bodyText || (cleanHtml ? htmlToPlainText(cleanHtml) : ''),
+    LIMITS.BODY_MAX
+  );
+  const mergeTags = extractMergeTags(cleanSubject, cleanHtml, cleanText).slice(
+    0,
+    LIMITS.MAX_TEMPLATE_TAGS
+  );
+
+  const path = `users/${uid}/emailTemplates/${id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'emailTemplates', id), {
+      ownerUid: uid,
+      name: cleanName,
+      category: input.category,
+      subject: cleanSubject,
+      bodyHtml: cleanHtml,
+      bodyText: cleanText,
+      mergeTags,
+      usageCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateEmailTemplate(
+  uid: string,
+  templateId: string,
+  input: {
+    name: string;
+    category: TemplateCategory;
+    subject: string;
+    bodyHtml: string;
+    bodyText: string;
+  }
+): Promise<void> {
+  const cleanName = clampStr(input.name, LIMITS.TEMPLATE_NAME_MAX);
+  const cleanSubject = clampStr(input.subject, LIMITS.SUBJECT_MAX);
+  if (!cleanName) throw new Error('Template name is required.');
+  if (!cleanSubject) throw new Error('Template subject is required.');
+
+  const cleanHtml = clampStr(sanitizeEmailHtml(input.bodyHtml || ''), LIMITS.BODY_HTML_MAX);
+  const cleanText = clampStr(
+    input.bodyText || (cleanHtml ? htmlToPlainText(cleanHtml) : ''),
+    LIMITS.BODY_MAX
+  );
+  const mergeTags = extractMergeTags(cleanSubject, cleanHtml, cleanText).slice(
+    0,
+    LIMITS.MAX_TEMPLATE_TAGS
+  );
+
+  const path = `users/${uid}/emailTemplates/${templateId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'emailTemplates', templateId), {
+      name: cleanName,
+      category: input.category,
+      subject: cleanSubject,
+      bodyHtml: cleanHtml,
+      bodyText: cleanText,
+      mergeTags,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteEmailTemplate(uid: string, templateId: string): Promise<void> {
+  const path = `users/${uid}/emailTemplates/${templateId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'emailTemplates', templateId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function incrementEmailTemplateUsage(
+  uid: string,
+  template: EmailTemplate
+): Promise<void> {
+  if (template.isBuiltIn || template.usageCount >= 100000) return;
+  const path = `users/${uid}/emailTemplates/${template.id}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'emailTemplates', template.id), {
+      usageCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal counter update
+  }
 }

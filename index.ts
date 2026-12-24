@@ -1387,19 +1387,29 @@ async function verifyWorkerUnsubscribeToken(
 
 function interpolateCampaignTemplate(
   templateStr: string,
-  recipient: { email: string; name: string; company: string },
+  recipient: { email: string; name: string; company: string; senderName?: string },
   escapeValues: boolean
 ): string {
   const rawName = recipient.name.trim() || 'there';
   const rawCompany = recipient.company.trim() || 'your team';
   const rawEmail = recipient.email.trim();
+  const rawSender = (recipient.senderName || '').trim() || 'Sunmedx Care Team';
+  const rawDate = new Date().toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
   const safeName = escapeValues ? escapeWorkerHtml(rawName) : rawName;
   const safeCompany = escapeValues ? escapeWorkerHtml(rawCompany) : rawCompany;
   const safeEmail = escapeValues ? escapeWorkerHtml(rawEmail) : rawEmail;
+  const safeSender = escapeValues ? escapeWorkerHtml(rawSender) : rawSender;
+  const safeDate = escapeValues ? escapeWorkerHtml(rawDate) : rawDate;
   return templateStr
     .replace(/\{\{\s*name\s*\}\}/gi, safeName)
     .replace(/\{\{\s*company\s*\}\}/gi, safeCompany)
-    .replace(/\{\{\s*email\s*\}\}/gi, safeEmail);
+    .replace(/\{\{\s*email\s*\}\}/gi, safeEmail)
+    .replace(/\{\{\s*sender_name\s*\}\}/gi, safeSender)
+    .replace(/\{\{\s*date\s*\}\}/gi, safeDate);
 }
 
 // Phase 1 active RelayDriver (Brevo / Resend / Cloudflare).
@@ -1666,7 +1676,7 @@ async function handleCampaignSendBatch(request: Request, env: Env): Promise<Resp
         continue;
       }
 
-      const recipientCtx = { email: toEmail, name, company };
+      const recipientCtx = { email: toEmail, name, company, senderName: fromName };
       const resolvedSubject = interpolateCampaignTemplate(subjectTemplate, recipientCtx, false);
       let resolvedText = interpolateCampaignTemplate(textTemplate, recipientCtx, false);
       let resolvedHtml = htmlTemplate ? interpolateCampaignTemplate(htmlTemplate, recipientCtx, true) : '';

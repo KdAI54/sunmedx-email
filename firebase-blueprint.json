@@ -1100,6 +1100,58 @@
         }
       },
       "required": ["ownerUid", "name", "subject", "bodyHtml", "bodyText", "segmentTag", "provider", "fromEmail", "totalTarget", "sentCount", "skippedCount", "failedCount", "status", "createdAt", "updatedAt"]
+    },
+    "EmailTemplate": {
+      "title": "EmailTemplate",
+      "description": "Reusable email template with merge tags shared across the compose modal and broadcast campaign builder.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["clinical", "marketing", "follow_up", "onboarding", "general"],
+          "maxLength": 24
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "bodyHtml": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "bodyText": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "mergeTags": {
+          "type": "array",
+          "description": "Up to 8 unique merge tag keys detected in the template subject or body."
+        },
+        "usageCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "name", "category", "subject", "bodyHtml", "bodyText", "mergeTags", "usageCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1170,6 +1222,10 @@
     "/users/{uid}/campaigns/{campaignId}": {
       "schema": { "$ref": "#/entities/Campaign" },
       "description": "Owner-scoped broadcast email campaign audit records."
+    },
+    "/users/{uid}/emailTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/EmailTemplate" },
+      "description": "Owner-scoped reusable email templates with merge tags."
     }
   }
 }

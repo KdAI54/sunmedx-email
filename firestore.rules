@@ -493,6 +493,29 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidEmailTemplate(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'name', 'category', 'subject', 'bodyHtml', 'bodyText',
+        'mergeTags', 'usageCount', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerUid', 'name', 'category', 'subject', 'bodyHtml', 'bodyText',
+        'mergeTags', 'usageCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.category is string && data.category.size() <= 24 &&
+      data.category in ['clinical', 'marketing', 'follow_up', 'onboarding', 'general'] &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+      data.bodyHtml is string && data.bodyHtml.size() <= 100000 &&
+      data.bodyText is string && data.bodyText.size() <= 50000 &&
+      data.mergeTags is list && data.mergeTags.size() <= 8 &&
+      (data.mergeTags.size() == 0 || (data.mergeTags[0] is string && data.mergeTags[0].size() >= 1 && data.mergeTags[0].size() <= 32)) &&
+      data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 100000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // Connection test doc for SDK startup check
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -783,6 +806,28 @@ service cloud.firestore {
             'status', 'updatedAt'
           ]);
         allow delete: if isOwner(uid) && isValidId(campaignId);
+      }
+
+      match /emailTemplates/{templateId} {
+        allow get: if isOwner(uid) && isValidId(templateId);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(templateId) &&
+          isValidEmailTemplate(incoming(), uid) &&
+          incoming().usageCount == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(templateId) &&
+          isValidEmailTemplate(incoming(), uid) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'subject', 'bodyHtml', 'bodyText', 'mergeTags', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt'])
+          );
+        allow delete: if isOwner(uid) && isValidId(templateId);
       }
     }
 

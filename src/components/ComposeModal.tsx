@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
+  BookmarkPlus,
   ChevronDown,
   ChevronUp,
   FilePlus2,
   Heading2,
   Italic,
+  LayoutTemplate,
   Link2,
   List,
   Maximize2,
@@ -17,28 +19,41 @@ import {
   X,
 } from 'lucide-react';
 import { htmlToPlainText, plainTextToSafeHtml, sanitizeEmailHtml } from '../lib/htmlSanitizer';
+import {
+  BUILTIN_EMAIL_TEMPLATES,
+  getFormattedToday,
+  hasMergeTags,
+  interpolateTemplate,
+  MERGE_TAGS,
+} from '../lib/templates';
 import { clampStr, formatBytes, LIMITS, randomId, REGEX } from '../lib/validators';
 import {
   createDriveFile,
   createMailMessage,
   dispatchMailViaApi,
+  incrementEmailTemplateUsage,
   recordDeliveryLog,
   updateDraftAndMaybeSend,
   updateUserWorkspacePrefs,
 } from '../lib/workspaceService';
 import type {
+  Contact,
   DriveFile,
+  EmailTemplate,
   MailboxRoute,
   MailMessage,
   MailServerStatus,
   OutboundProvider,
   UserProfile,
 } from '../types/workspace';
+import { TemplateLibraryModal, type TemplateLibraryDraft } from './TemplateLibraryModal';
 
 interface ComposeModalProps {
   profile: UserProfile;
   mailboxRoutes?: MailboxRoute[];
   driveFiles: DriveFile[];
+  templates?: EmailTemplate[];
+  contacts?: Contact[];
   serverStatus: MailServerStatus;
   defaultProvider: OutboundProvider;
   initialDraft?: MailMessage | null;
@@ -60,27 +75,6 @@ interface LocalAttachmentItem {
   contentText: string;
 }
 
-const CLINICAL_TEMPLATES = [
-  {
-    id: 'appointment',
-    label: 'Appointment Confirmation',
-    subject: 'Appointment Confirmation — Sunmedx Clinic',
-    html: '<p>Hello,</p><p>Your consultation appointment has been confirmed. Please arrive or join <strong>5 minutes prior</strong> to your scheduled slot.</p><ul><li>Bring recent lab reports or prescriptions if applicable.</li><li>Reply to this email if you need to reschedule.</li></ul><p>Warm regards,</p>',
-  },
-  {
-    id: 'referral',
-    label: 'Specialist Referral Follow-up',
-    subject: 'Specialist Referral & Intake Instructions',
-    html: '<p>Dear Colleague / Patient,</p><p>Please find the referral follow-up notes below:</p><blockquote>Summary of consultation and recommended next clinical step.</blockquote><p>Kindly confirm receipt at your convenience.</p>',
-  },
-  {
-    id: 'lab_ready',
-    label: 'Lab Results Ready',
-    subject: 'Diagnostic Lab Report Available for Review',
-    html: '<p>Hello,</p><p>Your recent diagnostic lab panel has been reviewed by our team. Please reply or schedule a quick follow-up consultation to review next steps.</p>',
-  },
-] as const;
-
 const MAX_ATTACHMENTS = 5;
 const MAX_LOCAL_FILE_BYTES = 3_500_000;
 
@@ -88,6 +82,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   profile,
   mailboxRoutes = [],
   driveFiles,
+  templates = [],
+  contacts = [],
   serverStatus,
   defaultProvider,
   initialDraft,
@@ -154,6 +150,46 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Template library & merge-tag state
+  const [showTemplateLibrary, setShowTemplateLibrary] = useState(false);
+  const [templateEditorDraft, setTemplateEditorDraft] = useState<TemplateLibraryDraft | null>(null);
+  const [mergeNameOverride, setMergeNameOverride] = useState('');
+  const [mergeCompanyOverride, setMergeCompanyOverride] = useState('');
+  const [resolveTagsOnSend, setResolveTagsOnSend] = useState(true);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeMergeTarget, setActiveMergeTarget] = useState<'subject' | 'body'>('body');
+
+  const allTemplates = useMemo(
+    () => [...templates, ...BUILTIN_EMAIL_TEMPLATES],
+    [templates]
+  );
+
+  const matchedContact = useMemo(() => {
+    const clean = toEmail.trim().toLowerCase();
+    if (!clean) return null;
+    return contacts.find((c) => c.email.trim().toLowerCase() === clean) || null;
+  }, [contacts, toEmail]);
+
+  const effectiveMergeContext = useMemo(
+    () => ({
+      name:
+        mergeNameOverride.trim() ||
+        matchedContact?.name ||
+        replyTo?.fromName ||
+        '',
+      company: mergeCompanyOverride.trim() || matchedContact?.company || '',
+      email: toEmail.trim() || matchedContact?.email || replyTo?.fromEmail || '',
+      senderName: fromName.trim() || profile.displayName || 'Sunmedx Care Team',
+      date: getFormattedToday(),
+    }),
+    [mergeNameOverride, mergeCompanyOverride, matchedContact, replyTo, toEmail, fromName, profile.displayName]
+  );
+
+  const activeDraftContainsMergeTags = useMemo(
+    () => hasMergeTags(subject) || hasMergeTags(bodyHtml) || hasMergeTags(bodyText),
+    [subject, bodyHtml, bodyText]
+  );
 
   // Populate rich HTML editor on mount or mode switch without clobbering active typing
   useEffect(() => {
@@ -260,17 +296,75 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     setBodyText(text);
   };
 
-  const handleApplyTemplate = (tplId: string) => {
-    const tpl = CLINICAL_TEMPLATES.find((t) => t.id === tplId);
-    if (!tpl) return;
-    if (!subject.trim()) setSubject(tpl.subject);
-    const clean = sanitizeEmailHtml(tpl.html);
-    setBodyHtml(clean);
-    setBodyText(htmlToPlainText(clean));
+  const handleApplyTemplateObject = (tpl: EmailTemplate) => {
+    setSubject(tpl.subject);
+    const cleanHtml = sanitizeEmailHtml(tpl.bodyHtml || plainTextToSafeHtml(tpl.bodyText));
+    const cleanText = tpl.bodyText || htmlToPlainText(cleanHtml);
+    setBodyHtml(cleanHtml);
+    setBodyText(cleanText);
     if (editorRef.current && editorMode === 'html') {
-      editorRef.current.innerHTML = clean;
+      editorRef.current.innerHTML = cleanHtml;
       editorRef.current.focus();
     }
+    setShowTemplateLibrary(false);
+    setTemplateEditorDraft(null);
+    void incrementEmailTemplateUsage(profile.uid, tpl);
+    onNotify('info', `Applied template "${tpl.name}".`);
+  };
+
+  const handleApplyTemplate = (tplId: string) => {
+    const tpl = allTemplates.find((t) => t.id === tplId);
+    if (!tpl) return;
+    handleApplyTemplateObject(tpl);
+  };
+
+  const handleInsertMergeTag = (token: string) => {
+    if (activeMergeTarget === 'subject' && subjectInputRef.current) {
+      const el = subjectInputRef.current;
+      const start = el.selectionStart ?? subject.length;
+      const end = el.selectionEnd ?? subject.length;
+      const next = `${subject.slice(0, start)}${token}${subject.slice(end)}`;
+      setSubject(next);
+      window.requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(start + token.length, start + token.length);
+      });
+      return;
+    }
+
+    if (editorMode === 'html' && editorRef.current) {
+      editorRef.current.focus();
+      document.execCommand('insertText', false, token);
+      const { html, text } = readRichEditorState();
+      setBodyHtml(html);
+      setBodyText(text);
+      return;
+    }
+
+    const el = textAreaRef.current;
+    const start = el?.selectionStart ?? bodyText.length;
+    const end = el?.selectionEnd ?? bodyText.length;
+    const next = `${bodyText.slice(0, start)}${token}${bodyText.slice(end)}`;
+    setBodyText(next);
+    setBodyHtml(sanitizeEmailHtml(plainTextToSafeHtml(next)));
+    window.requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + token.length, start + token.length);
+    });
+  };
+
+  const handleOpenSaveAsTemplate = () => {
+    const activeState =
+      editorMode === 'html'
+        ? readRichEditorState()
+        : { html: sanitizeEmailHtml(plainTextToSafeHtml(bodyText)), text: bodyText };
+    setTemplateEditorDraft({
+      category: 'clinical',
+      subject: subject.trim(),
+      bodyHtml: activeState.html,
+      bodyText: activeState.text,
+    });
+    setShowTemplateLibrary(true);
   };
 
   const handleSaveSettings = async () => {
@@ -491,11 +585,21 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
-    const { finalHtml, finalText } = getComposedBodies();
+    const rawComposed = getComposedBodies();
+    const shouldResolve = resolveTagsOnSend && (hasMergeTags(subject) || hasMergeTags(rawComposed.finalHtml) || hasMergeTags(rawComposed.finalText));
+    const finalHtml = shouldResolve
+      ? clampStr(sanitizeEmailHtml(interpolateTemplate(rawComposed.finalHtml, effectiveMergeContext, true)), LIMITS.BODY_HTML_MAX)
+      : rawComposed.finalHtml;
+    const finalText = shouldResolve
+      ? clampStr(interpolateTemplate(rawComposed.finalText, effectiveMergeContext, false), LIMITS.BODY_MAX)
+      : rawComposed.finalText;
     const cleanFromEmail = clampStr(fromEmail || defaultFromEmail, LIMITS.EMAIL_MAX);
     const cleanFromName = clampStr(fromName || profile.displayName || 'Sunmedx Mail', LIMITS.NAME_MAX);
     const cleanTo = clampStr(toEmail, LIMITS.EMAIL_MAX);
-    const cleanSubject = clampStr(subject, LIMITS.SUBJECT_MAX);
+    const cleanSubject = clampStr(
+      shouldResolve ? interpolateTemplate(subject, effectiveMergeContext, false) : subject,
+      LIMITS.SUBJECT_MAX
+    );
 
     if (!REGEX.EMAIL.test(cleanFromEmail)) {
       setErrorMsg('Please enter a valid From email address (e.g. info@mail.sunmedx.sbs).');
@@ -864,10 +968,12 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 Subject
               </label>
               <input
+                ref={subjectInputRef}
                 type="text"
                 required
                 maxLength={LIMITS.SUBJECT_MAX}
                 value={subject}
+                onFocus={() => setActiveMergeTarget('subject')}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder="Appointment confirmation or update"
                 className="flex-1 px-2.5 py-1.5 text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 dark:text-slate-100 rounded-lg focus:outline-none focus:border-[#211D70]"
@@ -929,27 +1035,108 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                   onChange={(e) => {
                     if (e.target.value) handleApplyTemplate(e.target.value);
                   }}
-                  className="ml-1 px-2 py-1 text-[11px] border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 dark:text-slate-200 rounded cursor-pointer"
+                  className="ml-1 px-2 py-1 text-[11px] border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 dark:text-slate-200 rounded cursor-pointer max-w-[165px]"
                 >
-                  <option value="">Clinical Templates...</option>
-                  {CLINICAL_TEMPLATES.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
+                  <option value="">Quick Template...</option>
+                  {templates.length > 0 && (
+                    <optgroup label="My Saved Templates">
+                      {templates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Built-in Starters">
+                    {BUILTIN_EMAIL_TEMPLATES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTemplateEditorDraft(null);
+                    setShowTemplateLibrary(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#211D70] dark:text-[#F8C72E] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer"
+                >
+                  <LayoutTemplate className="w-3 h-3" />
+                  <span>Library{templates.length > 0 ? ` (${templates.length})` : ''}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleOpenSaveAsTemplate}
+                  title="Save current subject and body as a reusable template"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3 h-3" />
+                  <span className="hidden sm:inline">Save Template</span>
+                </button>
               </div>
 
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="hidden lg:inline text-[10px] text-slate-400">Merge:</span>
+                {MERGE_TAGS.map((tag) => (
+                  <button
+                    key={tag.key}
+                    type="button"
+                    onClick={() => handleInsertMergeTag(tag.token)}
+                    title={`Insert ${tag.token} (${tag.description}) into ${activeMergeTarget}`}
+                    className="px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-600 hover:border-[#211D70] hover:text-[#211D70] dark:hover:text-[#F8C72E] rounded cursor-pointer"
+                  >
+                    {tag.token}
+                  </button>
+                ))}
                 <button
                   type="button"
                   onClick={handleSwitchMode}
-                  className="px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-600 rounded cursor-pointer"
+                  className="ml-1 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-600 rounded cursor-pointer"
                 >
                   {editorMode === 'html' ? 'Rich HTML' : 'Plain Text'}
                 </button>
               </div>
             </div>
+
+            {activeDraftContainsMergeTags && (
+              <div className="shrink-0 px-3 py-2 bg-amber-50/70 dark:bg-amber-950/30 border-x border-b border-amber-200/80 dark:border-amber-900/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 font-medium text-amber-900 dark:text-amber-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resolveTagsOnSend}
+                      onChange={(e) => setResolveTagsOnSend(e.target.checked)}
+                      className="accent-[#211D70]"
+                    />
+                    <span>
+                      Auto-fill merge tags on send
+                      {matchedContact ? ` (matched ${matchedContact.name})` : ''}
+                    </span>
+                  </label>
+                  <input
+                    type="text"
+                    value={mergeNameOverride}
+                    onChange={(e) => setMergeNameOverride(e.target.value)}
+                    placeholder={matchedContact?.name || replyTo?.fromName || 'Recipient name'}
+                    className="w-36 px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded"
+                  />
+                  <input
+                    type="text"
+                    value={mergeCompanyOverride}
+                    onChange={(e) => setMergeCompanyOverride(e.target.value)}
+                    placeholder={matchedContact?.company || 'Company / clinic'}
+                    className="w-36 px-2 py-0.5 text-[11px] bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded"
+                  />
+                </div>
+                <span className="text-[10px] text-amber-800/80 dark:text-amber-300/80 truncate max-w-[260px]">
+                  Subject: {interpolateTemplate(subject || '(empty)', effectiveMergeContext, false)}
+                </span>
+              </div>
+            )}
 
             {showLinkInput && editorMode === 'html' && (
               <div className="shrink-0 px-3 py-2 bg-slate-50 dark:bg-slate-900 border-x border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-2 text-xs">
@@ -991,6 +1178,12 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 contentEditable
                 suppressContentEditableWarning
                 data-placeholder={replyTo ? 'Write your reply here...' : 'Write your message...'}
+                onFocus={() => setActiveMergeTarget('body')}
+                onInput={() => {
+                  const { html, text } = readRichEditorState();
+                  setBodyHtml(html);
+                  setBodyText(text);
+                }}
                 onClick={() => editorRef.current?.focus()}
                 className="compose-rich-editor mail-html-body flex-1 min-h-[180px] overflow-y-auto px-4 py-3 text-sm border border-t-0 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 dark:text-slate-100 rounded-b-lg focus:outline-none"
               />
@@ -999,6 +1192,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 ref={textAreaRef}
                 maxLength={LIMITS.BODY_MAX}
                 value={bodyText}
+                onFocus={() => setActiveMergeTarget('body')}
                 onChange={(e) => setBodyText(e.target.value)}
                 placeholder={replyTo ? 'Write your reply here...' : 'Write your message...'}
                 className="flex-1 min-h-[180px] w-full px-4 py-3 text-sm border border-t-0 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 dark:text-slate-100 rounded-b-lg focus:outline-none leading-relaxed resize-none"
@@ -1179,6 +1373,28 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           </div>
         </form>
       </div>
+
+      {showTemplateLibrary && (
+        <TemplateLibraryModal
+          uid={profile.uid}
+          senderName={fromName || profile.displayName}
+          mode="compose"
+          customTemplates={templates}
+          sampleRecipient={{
+            name: effectiveMergeContext.name || undefined,
+            company: effectiveMergeContext.company || undefined,
+            email: effectiveMergeContext.email || undefined,
+          }}
+          startInEditor={Boolean(templateEditorDraft)}
+          initialDraft={templateEditorDraft}
+          onApplyTemplate={handleApplyTemplateObject}
+          onClose={() => {
+            setShowTemplateLibrary(false);
+            setTemplateEditorDraft(null);
+          }}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };
