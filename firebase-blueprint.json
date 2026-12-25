@@ -373,6 +373,14 @@
           "enum": ["confirmed", "cancelled"],
           "maxLength": 16
         },
+        "confirmationSentAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reminderSentAt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -434,6 +442,9 @@
           "description": "Up to 7 weekday indices (0-6)."
         },
         "isActive": {
+          "type": "boolean"
+        },
+        "autoConfirmEmail": {
           "type": "boolean"
         },
         "depositEnabled": {
@@ -548,6 +559,14 @@
         "paymentReference": {
           "type": "string",
           "maxLength": 128
+        },
+        "confirmationSentAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reminderSentAt": {
+          "type": "string",
+          "maxLength": 64
         },
         "createdAt": {
           "type": "string",

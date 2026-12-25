@@ -59,6 +59,7 @@ interface ComposeModalProps {
   initialDraft?: MailMessage | null;
   replyTo?: MailMessage | null;
   initialAttachment?: DriveFile | null;
+  initialToEmail?: string;
   initialSubject?: string;
   initialBodyText?: string;
   initialBodyHtml?: string;
@@ -89,6 +90,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   initialDraft,
   replyTo,
   initialAttachment,
+  initialToEmail,
   initialSubject,
   initialBodyText,
   initialBodyHtml,
@@ -103,7 +105,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const [fromName, setFromName] = useState(profile.displayName || 'Sunmedx Mail');
   const [fromEmail, setFromEmail] = useState(initialDraft?.fromEmail || defaultFromEmail);
   const [toEmail, setToEmail] = useState(
-    initialDraft?.toEmail || (replyTo ? replyTo.fromEmail : '')
+    initialToEmail || initialDraft?.toEmail || (replyTo ? replyTo.fromEmail : '')
   );
   const [subject, setSubject] = useState(
     initialSubject ||

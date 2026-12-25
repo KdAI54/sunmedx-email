@@ -1,26 +1,40 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   Calendar as CalendarIcon,
   Check,
   Clock,
   Copy,
   ExternalLink,
   Link2,
+  Mail,
   Plus,
+  Send,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
+import { buildAppointmentEmail } from '../lib/templates';
 import {
+  cancelOwnerBooking,
+  createMailMessage,
   deleteCalendarEvent,
+  dispatchMailViaApi,
+  recordDeliveryLog,
   saveBookingProfile,
   saveCalendarEvent,
+  saveContact,
   syncPublicShareBranding,
+  updateBookingEmailStatus,
+  updateCalendarEventEmailStatus,
 } from '../lib/workspaceService';
 import {
   formatMinutes,
   isValidOptionalHexColor,
   isValidOptionalHttpsUrl,
   LIMITS,
+  randomId,
+  REGEX,
   slugify,
   todayDateStr,
 } from '../lib/validators';
@@ -29,6 +43,9 @@ import type {
   BookingProfile,
   BookingRequest,
   CalendarEvent,
+  Contact,
+  MailboxRoute,
+  OutboundProvider,
   PlanTier,
   UserProfile,
 } from '../types/workspace';
@@ -38,11 +55,20 @@ interface CalendarViewProps {
   events: CalendarEvent[];
   bookingProfile: BookingProfile | null;
   bookings: BookingRequest[];
+  mailboxRoutes?: MailboxRoute[];
+  contacts?: Contact[];
+  defaultProvider?: OutboundProvider;
   searchQuery: string;
   loading: boolean;
   isAdmin?: boolean;
   planTier?: PlanTier;
   onOpenPublicBooking: (slug: string) => void;
+  onComposeToGuest?: (opts: {
+    toEmail: string;
+    subject: string;
+    bodyHtml?: string;
+    bodyText?: string;
+  }) => void;
   onNotify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }
 
@@ -54,23 +80,38 @@ function addDays(dateStr: string, offset: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
+function formatShortTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 16);
+  return dt.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 export const CalendarView: React.FC<CalendarViewProps> = ({
   profile,
   events,
   bookingProfile,
   bookings,
+  mailboxRoutes = [],
+  contacts = [],
+  defaultProvider = 'auto',
   searchQuery,
   loading,
   isAdmin = false,
   planTier = 'starter',
   onOpenPublicBooking,
+  onComposeToGuest,
   onNotify,
 }) => {
   const hasProFeatures = isAdmin || planTier === 'pro' || planTier === 'team';
   const [anchorDate, setAnchorDate] = useState(todayDateStr());
   const [showEventModal, setShowEventModal] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [selectedBooking, setSelectedBooking] = useState<BookingRequest | null>(null);
   const [showBookingModal, setShowBookingModal] = useState(false);
+  const [sendingKey, setSendingKey] = useState<string | null>(null);
+  const [addingContact, setAddingContact] = useState(false);
+  const [cancellingBooking, setCancellingBooking] = useState(false);
 
   // Event form state
   const [evtTitle, setEvtTitle] = useState('');
@@ -80,6 +121,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [evtAttendeeName, setEvtAttendeeName] = useState('');
   const [evtAttendeeEmail, setEvtAttendeeEmail] = useState('');
   const [evtDescription, setEvtDescription] = useState('');
+  const [evtSendConfirm, setEvtSendConfirm] = useState(true);
   const [savingEvt, setSavingEvt] = useState(false);
 
   // Booking link form state
@@ -100,6 +142,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     bookingProfile?.workingDays || [1, 2, 3, 4, 5]
   );
   const [bpActive, setBpActive] = useState(bookingProfile?.isActive ?? true);
+  const [bpAutoConfirmEmail, setBpAutoConfirmEmail] = useState(
+    bookingProfile?.autoConfirmEmail !== false
+  );
 
   // Paid deposits & white-label clinic portal state (Pro / Team / Admin)
   const [bpDepositEnabled, setBpDepositEnabled] = useState(Boolean(bookingProfile?.depositEnabled));
@@ -127,6 +172,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setBpEndHour(bookingProfile.endHour);
     setBpWorkingDays(bookingProfile.workingDays);
     setBpActive(bookingProfile.isActive);
+    setBpAutoConfirmEmail(bookingProfile.autoConfirmEmail !== false);
     setBpDepositEnabled(Boolean(bookingProfile.depositEnabled));
     setBpDepositAmount(Number(bookingProfile.depositAmount ?? 500));
     setBpDepositCurrency(bookingProfile.depositCurrency === 'USD' ? 'USD' : 'INR');
@@ -135,6 +181,145 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setBpPortalAccentColor(bookingProfile.portalAccentColor || '#211D70');
     setBpHideBranding(Boolean(bookingProfile.hidePlatformBranding));
   }, [bookingProfile]);
+
+  const effectiveFromEmail = useMemo(() => {
+    const owned = mailboxRoutes.find((r) => r.email && !r.email.toLowerCase().endsWith('@sunmedx.sbs'));
+    if (owned) return owned.email;
+    return `${profile.senderLocalPart}@${profile.activeDomain}`;
+  }, [mailboxRoutes, profile.activeDomain, profile.senderLocalPart]);
+
+  const hostDisplayName = useMemo(
+    () => bookingProfile?.portalBrandName?.trim() || profile.displayName || 'Sunmedx Clinic Team',
+    [bookingProfile?.portalBrandName, profile.displayName]
+  );
+
+  const sendAppointmentEmail = async (opts: {
+    kind: 'confirmation' | 'reminder';
+    targetType: 'event' | 'booking';
+    targetId: string;
+    slug?: string;
+    title: string;
+    guestName: string;
+    guestEmail: string;
+    dateStr: string;
+    startMinutes: number;
+    durationMinutes: number;
+    timezone: string;
+    notes?: string;
+    paymentNote?: string;
+    referenceId?: string;
+  }): Promise<boolean> => {
+    const to = opts.guestEmail.trim().toLowerCase();
+    if (!REGEX.EMAIL.test(to)) {
+      onNotify('error', 'Enter a valid guest email address first.');
+      return false;
+    }
+    const actionKey = `${opts.targetType}:${opts.targetId}:${opts.kind}`;
+    setSendingKey(actionKey);
+    try {
+      const built = buildAppointmentEmail({
+        kind: opts.kind,
+        title: opts.title,
+        guestName: opts.guestName || to.split('@')[0] || 'Guest',
+        guestEmail: to,
+        dateStr: opts.dateStr,
+        startMinutes: opts.startMinutes,
+        durationMinutes: opts.durationMinutes,
+        timezone: opts.timezone || profile.timezone,
+        hostName: hostDisplayName,
+        notes: opts.notes,
+        paymentNote: opts.paymentNote,
+        referenceId: opts.referenceId,
+      });
+
+      const dispatch = await dispatchMailViaApi({
+        provider: defaultProvider,
+        fromName: hostDisplayName,
+        fromEmail: effectiveFromEmail,
+        to,
+        subject: built.subject,
+        text: built.text,
+        html: built.html,
+      });
+
+      const logStatus: 'delivered' | 'sandbox' | 'failed' = dispatch.ok
+        ? dispatch.mode === 'live'
+          ? 'delivered'
+          : 'sandbox'
+        : 'failed';
+
+      const messageDeliveryStatus = !dispatch.ok
+        ? 'failed'
+        : dispatch.providerUsed === 'resend'
+        ? 'sent_resend'
+        : dispatch.providerUsed === 'brevo'
+        ? 'sent_brevo'
+        : dispatch.providerUsed === 'cloudflare'
+        ? 'sent_cloudflare'
+        : 'sent_local';
+
+      await createMailMessage(profile.uid, {
+        folder: 'sent',
+        threadId: randomId('thr'),
+        fromEmail: effectiveFromEmail,
+        fromName: hostDisplayName,
+        toEmail: to,
+        subject: built.subject,
+        snippet: built.text.replace(/\s+/g, ' ').slice(0, 140),
+        bodyText: built.text,
+        bodyHtml: built.html,
+        isRead: true,
+        isStarred: false,
+        deliveryStatus: messageDeliveryStatus,
+        attachmentNames: [],
+        attachmentDriveIds: [],
+        labels: [opts.kind === 'reminder' ? 'reminder' : 'confirmation'],
+      });
+
+      await recordDeliveryLog(profile.uid, {
+        provider: dispatch.providerUsed || 'local_sandbox',
+        direction: 'outbound',
+        recipient: to,
+        subject: built.subject,
+        status: logStatus,
+        detail: dispatch.detail || dispatch.error || `Appointment ${opts.kind} dispatched.`,
+      });
+
+      if (!dispatch.ok) {
+        onNotify('error', dispatch.error || `Failed to send ${opts.kind} email.`);
+        return false;
+      }
+
+      const sentAt = new Date().toISOString();
+      const fieldUpdate =
+        opts.kind === 'reminder' ? { reminderSentAt: sentAt } : { confirmationSentAt: sentAt };
+
+      if (opts.targetType === 'event') {
+        await updateCalendarEventEmailStatus(profile.uid, opts.targetId, fieldUpdate);
+        setEditingEvent((prev) =>
+          prev && prev.id === opts.targetId ? { ...prev, ...fieldUpdate } : prev
+        );
+      } else if (opts.slug) {
+        await updateBookingEmailStatus(opts.slug, opts.targetId, fieldUpdate);
+        setSelectedBooking((prev) =>
+          prev && prev.id === opts.targetId ? { ...prev, ...fieldUpdate } : prev
+        );
+      }
+
+      onNotify(
+        'success',
+        `${opts.kind === 'reminder' ? 'Reminder' : 'Confirmation'} email ${
+          dispatch.mode === 'live' ? 'sent' : 'logged (sandbox)'
+        } to ${to}.`
+      );
+      return true;
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : `Unable to send ${opts.kind} email.`);
+      return false;
+    } finally {
+      setSendingKey(null);
+    }
+  };
 
   const weekDates = useMemo(() => {
     const [y, m, d] = anchorDate.split('-').map(Number);
@@ -173,10 +358,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           b.paymentStatus === 'paid' && (b.paymentAmount || 0) > 0
             ? `Paid ${b.paymentCurrency || 'INR'} ${b.paymentAmount}`
             : '',
-        rawEvent: null,
+        reminderSentAt: b.reminderSentAt,
+        confirmationSentAt: b.confirmationSentAt,
+        rawEvent: null as CalendarEvent | null,
+        rawBooking: b as BookingRequest | null,
       }));
 
-    return [...mappedEvents, ...mappedBookings]
+    return [...mappedEvents.map((e) => ({ ...e, reminderSentAt: e.rawEvent.reminderSentAt, confirmationSentAt: e.rawEvent.confirmationSentAt, rawBooking: null as BookingRequest | null })), ...mappedBookings]
       .filter((item) => {
         if (!q) return true;
         return (
@@ -188,6 +376,75 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       .sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.startMinutes - b.startMinutes);
   }, [events, bookings, searchQuery]);
 
+  const upcomingReminders = useMemo(() => {
+    const today = todayDateStr();
+    const tomorrow = addDays(today, 1);
+    const items: Array<{
+      key: string;
+      targetType: 'event' | 'booking';
+      targetId: string;
+      slug?: string;
+      title: string;
+      guestName: string;
+      guestEmail: string;
+      dateStr: string;
+      startMinutes: number;
+      durationMinutes: number;
+      timezone: string;
+      notes?: string;
+      paymentNote?: string;
+      referenceId?: string;
+    }> = [];
+
+    for (const evt of events) {
+      if (evt.status === 'cancelled') continue;
+      if (evt.dateStr !== today && evt.dateStr !== tomorrow) continue;
+      if (evt.reminderSentAt) continue;
+      if (!REGEX.EMAIL.test((evt.attendeeEmail || '').trim())) continue;
+      items.push({
+        key: `event:${evt.id}`,
+        targetType: 'event',
+        targetId: evt.id,
+        title: evt.title,
+        guestName: evt.attendeeName || evt.attendeeEmail.split('@')[0] || 'Guest',
+        guestEmail: evt.attendeeEmail.trim(),
+        dateStr: evt.dateStr,
+        startMinutes: evt.startMinutes,
+        durationMinutes: evt.durationMinutes,
+        timezone: evt.timezone || profile.timezone,
+        notes: evt.description,
+      });
+    }
+
+    for (const bk of bookings) {
+      if (bk.status !== 'confirmed') continue;
+      if (bk.dateStr !== today && bk.dateStr !== tomorrow) continue;
+      if (bk.reminderSentAt) continue;
+      if (!REGEX.EMAIL.test((bk.guestEmail || '').trim())) continue;
+      items.push({
+        key: `booking:${bk.id}`,
+        targetType: 'booking',
+        targetId: bk.id,
+        slug: bk.slug,
+        title: bookingProfile?.title || `Appointment with ${bk.guestName}`,
+        guestName: bk.guestName,
+        guestEmail: bk.guestEmail.trim(),
+        dateStr: bk.dateStr,
+        startMinutes: bk.startMinutes,
+        durationMinutes: bk.durationMinutes,
+        timezone: bk.timezone || profile.timezone,
+        notes: bk.notes,
+        paymentNote:
+          bk.paymentStatus === 'paid' && (bk.paymentAmount || 0) > 0
+            ? `Paid ${bk.paymentCurrency || 'INR'} ${bk.paymentAmount}${bk.paymentReference ? ` (${bk.paymentReference})` : ''}`
+            : undefined,
+        referenceId: bk.id,
+      });
+    }
+
+    return items.sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.startMinutes - b.startMinutes);
+  }, [events, bookings, bookingProfile?.title, profile.timezone]);
+
   const openNewEvent = (dateStr = todayDateStr(), startMins = 540) => {
     setEditingEvent(null);
     setEvtTitle('');
@@ -197,6 +454,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setEvtAttendeeName('');
     setEvtAttendeeEmail('');
     setEvtDescription('');
+    setEvtSendConfirm(true);
     setShowEventModal(true);
   };
 
@@ -209,6 +467,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setEvtAttendeeName(evt.attendeeName);
     setEvtAttendeeEmail(evt.attendeeEmail);
     setEvtDescription(evt.description);
+    setEvtSendConfirm(false);
     setShowEventModal(true);
   };
 
@@ -217,7 +476,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     if (!evtTitle.trim()) return;
     setSavingEvt(true);
     try {
-      await saveCalendarEvent(
+      const savedId = await saveCalendarEvent(
         profile.uid,
         {
           title: evtTitle,
@@ -233,7 +492,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         },
         editingEvent?.id
       );
-      onNotify('success', editingEvent ? 'Updated calendar event.' : 'Added event to Calendar.');
+
+      if (!editingEvent && evtSendConfirm && REGEX.EMAIL.test(evtAttendeeEmail.trim())) {
+        await sendAppointmentEmail({
+          kind: 'confirmation',
+          targetType: 'event',
+          targetId: savedId,
+          title: evtTitle.trim(),
+          guestName: evtAttendeeName.trim() || evtAttendeeEmail.trim().split('@')[0] || 'Guest',
+          guestEmail: evtAttendeeEmail.trim(),
+          dateStr: evtDate,
+          startMinutes: evtStartMinutes,
+          durationMinutes: evtDuration,
+          timezone: profile.timezone,
+          notes: evtDescription.trim(),
+        });
+      } else {
+        onNotify('success', editingEvent ? 'Updated calendar event.' : 'Added event to Calendar.');
+      }
       setShowEventModal(false);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to save calendar event.');
@@ -272,6 +548,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         endHour: bpEndHour,
         workingDays: bpWorkingDays,
         isActive: bpActive,
+        autoConfirmEmail: bpAutoConfirmEmail,
         depositEnabled: hasProFeatures ? bpDepositEnabled : false,
         depositAmount: hasProFeatures && bpDepositEnabled ? Math.max(0, Math.round(bpDepositAmount)) : 0,
         depositCurrency: bpDepositCurrency,
@@ -396,6 +673,69 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </div>
       </div>
 
+      {upcomingReminders.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-[#211D70] shrink-0" />
+              <span className="text-xs font-semibold text-slate-900">
+                Upcoming Reminders Due ({upcomingReminders.length})
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Today &amp; tomorrow appointments without a reminder sent yet
+              </span>
+            </div>
+          </div>
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+            {upcomingReminders.slice(0, 6).map((rem) => {
+              const isSending = sendingKey === `${rem.targetType}:${rem.targetId}:reminder`;
+              return (
+                <div
+                  key={rem.key}
+                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-900">{rem.guestName}</span>
+                    <span className="text-slate-400 mx-1.5">·</span>
+                    <span className="text-slate-600">{rem.guestEmail}</span>
+                    <span className="text-slate-400 mx-1.5">·</span>
+                    <span className="font-mono tabular-nums text-slate-700">
+                      {rem.dateStr} {formatMinutes(rem.startMinutes)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(sendingKey)}
+                    onClick={() =>
+                      void sendAppointmentEmail({
+                        kind: 'reminder',
+                        targetType: rem.targetType,
+                        targetId: rem.targetId,
+                        slug: rem.slug,
+                        title: rem.title,
+                        guestName: rem.guestName,
+                        guestEmail: rem.guestEmail,
+                        dateStr: rem.dateStr,
+                        startMinutes: rem.startMinutes,
+                        durationMinutes: rem.durationMinutes,
+                        timezone: rem.timezone,
+                        notes: rem.notes,
+                        paymentNote: rem.paymentNote,
+                        referenceId: rem.referenceId,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-[#211D70] bg-slate-50 border border-slate-200 hover:bg-slate-100 disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>{isSending ? 'Sending...' : 'Send Reminder'}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 bg-white border border-slate-200 rounded-xl grid grid-cols-1 md:grid-cols-7 divide-y md:divide-y-0 md:divide-x divide-slate-200 overflow-hidden">
         {weekDates.map((dateStr, idx) => {
           const dayItems = combinedItems.filter((item) => item.dateStr === dateStr);
@@ -437,11 +777,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       type="button"
                       onClick={() => {
                         if (item.rawEvent) openEditEvent(item.rawEvent);
+                        else if (item.rawBooking) setSelectedBooking(item.rawBooking);
                       }}
-                      className={`w-full text-left p-2.5 rounded-lg border transition-colors ${
+                      className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
                         item.kind === 'booking'
-                          ? 'bg-teal-50/60 border-teal-200 text-slate-900'
-                          : 'bg-slate-50 border-slate-200 hover:border-teal-300 text-slate-900 cursor-pointer'
+                          ? 'bg-teal-50/60 border-teal-200 hover:border-[#211D70] text-slate-900'
+                          : 'bg-slate-50 border-slate-200 hover:border-teal-300 text-slate-900'
                       }`}
                     >
                       <div className="text-xs font-semibold truncate">{item.title}</div>
@@ -456,6 +797,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {item.paymentNote && (
                         <div className="text-[10px] font-mono tabular-nums font-semibold text-emerald-700 mt-1">
                           {item.paymentNote}
+                        </div>
+                      )}
+                      {(item.confirmationSentAt || item.reminderSentAt) && (
+                        <div className="text-[10px] text-slate-500 mt-1 font-medium">
+                          {item.reminderSentAt ? 'Reminder sent' : 'Confirmed sent'}
                         </div>
                       )}
                     </button>
@@ -570,6 +916,97 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 />
               </div>
 
+              {!editingEvent && REGEX.EMAIL.test(evtAttendeeEmail.trim()) && (
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={evtSendConfirm}
+                    onChange={(e) => setEvtSendConfirm(e.target.checked)}
+                    className="accent-[#211D70]"
+                  />
+                  <span>Send confirmation email to guest immediately</span>
+                </label>
+              )}
+
+              {editingEvent && REGEX.EMAIL.test(evtAttendeeEmail.trim()) && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                  <div className="text-[11px] text-slate-600 space-y-0.5">
+                    <div>
+                      Confirmation:{' '}
+                      <span className="font-mono text-slate-800">
+                        {editingEvent.confirmationSentAt
+                          ? `Sent ${formatShortTimestamp(editingEvent.confirmationSentAt)}`
+                          : 'Not sent'}
+                      </span>
+                    </div>
+                    <div>
+                      Reminder:{' '}
+                      <span className="font-mono text-slate-800">
+                        {editingEvent.reminderSentAt
+                          ? `Sent ${formatShortTimestamp(editingEvent.reminderSentAt)}`
+                          : 'Not sent'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(sendingKey)}
+                      onClick={() =>
+                        void sendAppointmentEmail({
+                          kind: 'confirmation',
+                          targetType: 'event',
+                          targetId: editingEvent.id,
+                          title: evtTitle.trim() || editingEvent.title,
+                          guestName: evtAttendeeName.trim() || evtAttendeeEmail.trim().split('@')[0] || 'Guest',
+                          guestEmail: evtAttendeeEmail.trim(),
+                          dateStr: evtDate,
+                          startMinutes: evtStartMinutes,
+                          durationMinutes: evtDuration,
+                          timezone: profile.timezone,
+                          notes: evtDescription.trim(),
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-60 rounded-lg cursor-pointer"
+                    >
+                      <Mail className="w-3 h-3" />
+                      <span>
+                        {sendingKey === `event:${editingEvent.id}:confirmation`
+                          ? 'Sending...'
+                          : 'Send Confirmation'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(sendingKey)}
+                      onClick={() =>
+                        void sendAppointmentEmail({
+                          kind: 'reminder',
+                          targetType: 'event',
+                          targetId: editingEvent.id,
+                          title: evtTitle.trim() || editingEvent.title,
+                          guestName: evtAttendeeName.trim() || evtAttendeeEmail.trim().split('@')[0] || 'Guest',
+                          guestEmail: evtAttendeeEmail.trim(),
+                          dateStr: evtDate,
+                          startMinutes: evtStartMinutes,
+                          durationMinutes: evtDuration,
+                          timezone: profile.timezone,
+                          notes: evtDescription.trim(),
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-[#211D70] bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-60 rounded-lg cursor-pointer"
+                    >
+                      <Bell className="w-3 h-3" />
+                      <span>
+                        {sendingKey === `event:${editingEvent.id}:reminder`
+                          ? 'Sending...'
+                          : 'Send Reminder'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
                 {editingEvent ? (
                   <button
@@ -596,6 +1033,225 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {selectedBooking && (
+        <div className="fixed inset-0 z-50 bg-slate-900/25 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Booking Details
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSelectedBooking(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+                <div className="px-3 py-2 flex justify-between gap-2">
+                  <span className="text-slate-500">Guest</span>
+                  <span className="font-semibold text-slate-900 text-right">{selectedBooking.guestName}</span>
+                </div>
+                <div className="px-3 py-2 flex justify-between gap-2">
+                  <span className="text-slate-500">Email</span>
+                  <span className="font-mono text-slate-900 text-right break-all">{selectedBooking.guestEmail}</span>
+                </div>
+                <div className="px-3 py-2 flex justify-between gap-2">
+                  <span className="text-slate-500">Schedule</span>
+                  <span className="font-mono tabular-nums text-slate-900 text-right">
+                    {selectedBooking.dateStr} · {formatMinutes(selectedBooking.startMinutes)} ({selectedBooking.durationMinutes}m)
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex justify-between gap-2">
+                  <span className="text-slate-500">Timezone</span>
+                  <span className="text-slate-900 text-right">{selectedBooking.timezone}</span>
+                </div>
+                {selectedBooking.paymentStatus === 'paid' && (selectedBooking.paymentAmount || 0) > 0 && (
+                  <div className="px-3 py-2 flex justify-between gap-2">
+                    <span className="text-slate-500">Deposit</span>
+                    <span className="font-mono tabular-nums font-semibold text-emerald-700 text-right">
+                      Paid {selectedBooking.paymentCurrency || 'INR'} {selectedBooking.paymentAmount}
+                    </span>
+                  </div>
+                )}
+                {selectedBooking.notes && (
+                  <div className="px-3 py-2 space-y-1">
+                    <span className="text-slate-500 block">Intake Notes</span>
+                    <p className="text-slate-800 whitespace-pre-wrap">{selectedBooking.notes}</p>
+                  </div>
+                )}
+                <div className="px-3 py-2 flex justify-between gap-2">
+                  <span className="text-slate-500">Confirmation Email</span>
+                  <span className="font-mono text-slate-800 text-right">
+                    {selectedBooking.confirmationSentAt
+                      ? formatShortTimestamp(selectedBooking.confirmationSentAt)
+                      : 'Not sent'}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex justify-between gap-2">
+                  <span className="text-slate-500">Reminder Email</span>
+                  <span className="font-mono text-slate-800 text-right">
+                    {selectedBooking.reminderSentAt
+                      ? formatShortTimestamp(selectedBooking.reminderSentAt)
+                      : 'Not sent'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(sendingKey)}
+                  onClick={() =>
+                    void sendAppointmentEmail({
+                      kind: 'confirmation',
+                      targetType: 'booking',
+                      targetId: selectedBooking.id,
+                      slug: selectedBooking.slug,
+                      title: bookingProfile?.title || `Appointment with ${selectedBooking.guestName}`,
+                      guestName: selectedBooking.guestName,
+                      guestEmail: selectedBooking.guestEmail,
+                      dateStr: selectedBooking.dateStr,
+                      startMinutes: selectedBooking.startMinutes,
+                      durationMinutes: selectedBooking.durationMinutes,
+                      timezone: selectedBooking.timezone,
+                      notes: selectedBooking.notes,
+                      paymentNote:
+                        selectedBooking.paymentStatus === 'paid' && (selectedBooking.paymentAmount || 0) > 0
+                          ? `Paid ${selectedBooking.paymentCurrency || 'INR'} ${selectedBooking.paymentAmount}${
+                              selectedBooking.paymentReference ? ` (${selectedBooking.paymentReference})` : ''
+                            }`
+                          : undefined,
+                      referenceId: selectedBooking.id,
+                    })
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#211D70] hover:bg-[#2F3A95] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>
+                    {sendingKey === `booking:${selectedBooking.id}:confirmation`
+                      ? 'Sending...'
+                      : 'Send Confirmation'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(sendingKey)}
+                  onClick={() =>
+                    void sendAppointmentEmail({
+                      kind: 'reminder',
+                      targetType: 'booking',
+                      targetId: selectedBooking.id,
+                      slug: selectedBooking.slug,
+                      title: bookingProfile?.title || `Appointment with ${selectedBooking.guestName}`,
+                      guestName: selectedBooking.guestName,
+                      guestEmail: selectedBooking.guestEmail,
+                      dateStr: selectedBooking.dateStr,
+                      startMinutes: selectedBooking.startMinutes,
+                      durationMinutes: selectedBooking.durationMinutes,
+                      timezone: selectedBooking.timezone,
+                      notes: selectedBooking.notes,
+                      paymentNote:
+                        selectedBooking.paymentStatus === 'paid' && (selectedBooking.paymentAmount || 0) > 0
+                          ? `Paid ${selectedBooking.paymentCurrency || 'INR'} ${selectedBooking.paymentAmount}${
+                              selectedBooking.paymentReference ? ` (${selectedBooking.paymentReference})` : ''
+                            }`
+                          : undefined,
+                      referenceId: selectedBooking.id,
+                    })
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#211D70] bg-slate-50 border border-slate-200 hover:bg-slate-100 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>
+                    {sendingKey === `booking:${selectedBooking.id}:reminder`
+                      ? 'Sending...'
+                      : 'Send Reminder'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                <div className="flex items-center gap-2">
+                  {(() => {
+                    const exists = contacts.some(
+                      (c) => c.email.toLowerCase() === selectedBooking.guestEmail.toLowerCase()
+                    );
+                    return (
+                      <button
+                        type="button"
+                        disabled={exists || addingContact}
+                        onClick={async () => {
+                          setAddingContact(true);
+                          try {
+                            await saveContact(profile.uid, {
+                              email: selectedBooking.guestEmail,
+                              name: selectedBooking.guestName,
+                              tags: ['booking'],
+                              subscribed: true,
+                              source: 'booking',
+                              notes: selectedBooking.notes || `Booked ${selectedBooking.dateStr}`,
+                            });
+                            onNotify('success', `Added ${selectedBooking.guestName} to Contacts.`);
+                          } catch (err) {
+                            onNotify('error', err instanceof Error ? err.message : 'Unable to save contact.');
+                          } finally {
+                            setAddingContact(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>{exists ? 'In Contacts' : addingContact ? 'Adding...' : 'Add Contact'}</span>
+                      </button>
+                    );
+                  })()}
+                  {onComposeToGuest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const subj = `Re: ${bookingProfile?.title || 'Appointment'} on ${selectedBooking.dateStr}`;
+                        onComposeToGuest({
+                          toEmail: selectedBooking.guestEmail,
+                          subject: subj,
+                        });
+                        setSelectedBooking(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Compose</span>
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={cancellingBooking}
+                  onClick={async () => {
+                    setCancellingBooking(true);
+                    try {
+                      await cancelOwnerBooking(selectedBooking.slug, selectedBooking.id);
+                      onNotify('info', `Cancelled booking for ${selectedBooking.guestName}.`);
+                      setSelectedBooking(null);
+                    } catch (err) {
+                      onNotify('error', err instanceof Error ? err.message : 'Unable to cancel booking.');
+                    } finally {
+                      setCancellingBooking(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{cancellingBooking ? 'Cancelling...' : 'Cancel'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -736,6 +1392,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   className="accent-[#211D70]"
                 />
                 <span>Public booking link is active and accepting guest slots</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bpAutoConfirmEmail}
+                  onChange={(e) => setBpAutoConfirmEmail(e.target.checked)}
+                  className="accent-[#211D70]"
+                />
+                <span>Automatically email confirmation receipt to guests after booking</span>
               </label>
 
               <div className="pt-3 border-t border-slate-200 space-y-3">

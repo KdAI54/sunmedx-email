@@ -4,6 +4,7 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -61,7 +62,18 @@ function initFirebase(cfg: FirebaseAppletConfig): void {
     ? ''
     : cfg.firestoreDatabaseId.trim();
   appInstance = getApps()[0] ?? initializeApp(cfg);
-  db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
+  if (typeof window !== 'undefined') {
+    try {
+      const settings = { experimentalAutoDetectLongPolling: true };
+      db = cleanDbId
+        ? initializeFirestore(appInstance, settings, cleanDbId)
+        : initializeFirestore(appInstance, settings);
+    } catch {
+      db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
+    }
+  } else {
+    db = cleanDbId ? getFirestore(appInstance, cleanDbId) : getFirestore(appInstance);
+  }
   auth = getAuth(appInstance);
   activeDatabaseId = cleanDbId || '(default)';
   isFirebaseConfigured = true;
@@ -180,11 +192,14 @@ export function handleFirestoreError(
 
 export async function testConnection(): Promise<void> {
   if (!db) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn(
+        'Firestore could not reach firestore.googleapis.com from this browser. Check your network, VPN, ad-blocker, or firewall settings.'
+      );
     }
   }
 }

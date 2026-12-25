@@ -172,7 +172,8 @@ service cloud.firestore {
         'timezone', 'attendeeEmail', 'attendeeName', 'source', 'status', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerUid', 'title', 'description', 'dateStr', 'startMinutes', 'durationMinutes',
-        'timezone', 'attendeeEmail', 'attendeeName', 'source', 'status', 'createdAt', 'updatedAt'
+        'timezone', 'attendeeEmail', 'attendeeName', 'source', 'status',
+        'confirmationSentAt', 'reminderSentAt', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerUid) &&
       data.ownerUid == uid &&
@@ -186,6 +187,8 @@ service cloud.firestore {
       data.attendeeName is string && data.attendeeName.size() <= 100 &&
       data.source is string && data.source.size() <= 16 && data.source in ['manual', 'booking'] &&
       data.status is string && data.status.size() <= 16 && data.status in ['confirmed', 'cancelled'] &&
+      (!('confirmationSentAt' in data) || (data.confirmationSentAt is string && data.confirmationSentAt.size() <= 64)) &&
+      (!('reminderSentAt' in data) || (data.reminderSentAt is string && data.reminderSentAt.size() <= 64)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -196,7 +199,7 @@ service cloud.firestore {
         'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerUid', 'slug', 'displayName', 'title', 'description', 'durationMinutes',
-        'timezone', 'startHour', 'endHour', 'workingDays', 'isActive',
+        'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'autoConfirmEmail',
         'depositEnabled', 'depositAmount', 'depositCurrency',
         'portalBrandName', 'portalLogoUrl', 'portalAccentColor', 'hidePlatformBranding',
         'createdAt', 'updatedAt'
@@ -214,6 +217,7 @@ service cloud.firestore {
       data.workingDays is list && data.workingDays.size() >= 1 && data.workingDays.size() <= 7 &&
       data.workingDays[0] is int && data.workingDays[0] >= 0 && data.workingDays[0] <= 6 &&
       data.isActive is bool &&
+      (!('autoConfirmEmail' in data) || data.autoConfirmEmail is bool) &&
       (!('depositEnabled' in data) || data.depositEnabled is bool) &&
       (!('depositAmount' in data) || (data.depositAmount is number && data.depositAmount >= 0 && data.depositAmount <= 1000000)) &&
       (!('depositCurrency' in data) || (data.depositCurrency is string && data.depositCurrency in ['INR', 'USD'])) &&
@@ -233,6 +237,7 @@ service cloud.firestore {
         'ownerUid', 'slug', 'guestName', 'guestEmail', 'notes', 'dateStr',
         'startMinutes', 'durationMinutes', 'timezone', 'status',
         'paymentStatus', 'paymentGateway', 'paymentAmount', 'paymentCurrency', 'paymentReference',
+        'confirmationSentAt', 'reminderSentAt',
         'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerUid) &&
@@ -252,6 +257,8 @@ service cloud.firestore {
       (!('paymentAmount' in data) || (data.paymentAmount is number && data.paymentAmount >= 0 && data.paymentAmount <= 1000000)) &&
       (!('paymentCurrency' in data) || (data.paymentCurrency is string && data.paymentCurrency in ['INR', 'USD'])) &&
       (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 128)) &&
+      (!('confirmationSentAt' in data) || (data.confirmationSentAt is string && data.confirmationSentAt.size() <= 64)) &&
+      (!('reminderSentAt' in data) || (data.reminderSentAt is string && data.reminderSentAt.size() <= 64)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -746,7 +753,8 @@ service cloud.firestore {
           existing().status != 'cancelled' &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'dateStr', 'startMinutes', 'durationMinutes',
-            'timezone', 'attendeeEmail', 'attendeeName', 'status', 'updatedAt'
+            'timezone', 'attendeeEmail', 'attendeeName', 'status',
+            'confirmationSentAt', 'reminderSentAt', 'updatedAt'
           ]);
         allow delete: if isOwner(uid) && isValidId(eventId);
       }
@@ -848,7 +856,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'title', 'description', 'durationMinutes',
-          'timezone', 'startHour', 'endHour', 'workingDays', 'isActive',
+          'timezone', 'startHour', 'endHour', 'workingDays', 'isActive', 'autoConfirmEmail',
           'depositEnabled', 'depositAmount', 'depositCurrency',
           'portalBrandName', 'portalLogoUrl', 'portalAccentColor', 'hidePlatformBranding',
           'updatedAt'
@@ -880,7 +888,10 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           existing().status != 'cancelled' &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['confirmationSentAt', 'reminderSentAt', 'updatedAt'])
+          );
         allow delete: if isValidId(bookingId) && isOwner(existing().ownerUid);
       }
 

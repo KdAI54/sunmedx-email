@@ -4,6 +4,7 @@ import {
   confirmBookingDepositPayment,
   createBookingDepositCheckout,
   fetchPublicBookingContext,
+  sendPublicBookingConfirmationViaApi,
   submitPublicBooking,
 } from '../lib/workspaceService';
 import { formatMinutes, isValidOptionalHexColor, isValidOptionalHttpsUrl, LIMITS, REGEX, todayDateStr } from '../lib/validators';
@@ -61,8 +62,59 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [confirmedPaymentRef, setConfirmedPaymentRef] = useState<string | null>(null);
   const [confirmedDate, setConfirmedDate] = useState<string | null>(null);
   const [confirmedSlot, setConfirmedSlot] = useState<number | null>(null);
+  const [confirmationEmailNote, setConfirmationEmailNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const returnProcessedRef = useRef(false);
+
+  const dispatchConfirmationEmail = async (params: {
+    bp: BookingProfile;
+    bookingId: string;
+    guestName: string;
+    guestEmail: string;
+    notes: string;
+    dateStr: string;
+    startMinutes: number;
+    guestTimezone: string;
+    paymentStatus?: 'not_required' | 'paid' | 'pending';
+    paymentAmount?: number;
+    paymentCurrency?: BillingCurrency;
+    paymentReference?: string;
+  }) => {
+    if (params.bp.autoConfirmEmail === false) {
+      setConfirmationEmailNote(null);
+      return;
+    }
+    try {
+      const res = await sendPublicBookingConfirmationViaApi({
+        slug: params.bp.slug,
+        bookingId: params.bookingId,
+        guestName: params.guestName,
+        guestEmail: params.guestEmail,
+        dateStr: params.dateStr,
+        startMinutes: params.startMinutes,
+        durationMinutes: params.bp.durationMinutes,
+        guestTimezone: params.guestTimezone,
+        title: params.bp.title,
+        hostName: params.bp.portalBrandName?.trim() || params.bp.displayName,
+        notes: params.notes,
+        paymentStatus: params.paymentStatus,
+        paymentAmount: params.paymentAmount,
+        paymentCurrency: params.paymentCurrency,
+        paymentReference: params.paymentReference,
+      });
+      if (res.ok) {
+        setConfirmationEmailNote(
+          res.mode === 'live'
+            ? `Confirmation email sent to ${params.guestEmail}.`
+            : `Confirmation email prepared for ${params.guestEmail} (relay sandbox mode).`
+        );
+      } else {
+        setConfirmationEmailNote('Booking confirmed; email confirmation could not be delivered right now.');
+      }
+    } catch {
+      setConfirmationEmailNote('Booking confirmed; email confirmation could not be delivered right now.');
+    }
+  };
 
   const guestTimezone = useMemo(
     () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -188,6 +240,20 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         setConfirmedSlot(draft.startMinutes);
         setConfirmedPaymentRef(res.paymentReference);
         setConfirmedId(bookingId);
+        void dispatchConfirmationEmail({
+          bp: profile,
+          bookingId,
+          guestName: draft.guestName,
+          guestEmail: draft.guestEmail,
+          notes: draft.notes,
+          dateStr: draft.dateStr,
+          startMinutes: draft.startMinutes,
+          guestTimezone: draft.guestTimezone || guestTimezone,
+          paymentStatus: 'paid',
+          paymentAmount: res.paymentAmount ?? draft.amount ?? profile.depositAmount ?? 0,
+          paymentCurrency: res.paymentCurrency ?? draft.currency ?? profile.depositCurrency ?? 'INR',
+          paymentReference: res.paymentReference,
+        });
       })
       .catch((err) => {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to verify deposit payment.');
@@ -309,6 +375,20 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         setConfirmedSlot(selectedSlot);
         setConfirmedPaymentRef(sandboxRef);
         setConfirmedId(bookingId);
+        void dispatchConfirmationEmail({
+          bp: profile,
+          bookingId,
+          guestName: guestName.trim(),
+          guestEmail: guestEmail.trim(),
+          notes: notes.trim(),
+          dateStr: selectedDate,
+          startMinutes: selectedSlot,
+          guestTimezone,
+          paymentStatus: 'paid',
+          paymentAmount: checkout.amount ?? depositAmount,
+          paymentCurrency: checkout.currency ?? depositCurrency,
+          paymentReference: sandboxRef,
+        });
         return;
       }
 
@@ -336,6 +416,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       setConfirmedDate(selectedDate);
       setConfirmedSlot(selectedSlot);
       setConfirmedId(bookingId);
+      void dispatchConfirmationEmail({
+        bp: profile,
+        bookingId,
+        guestName: guestName.trim(),
+        guestEmail: guestEmail.trim(),
+        notes: notes.trim(),
+        dateStr: selectedDate,
+        startMinutes: selectedSlot,
+        guestTimezone,
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to confirm booking.');
     } finally {
@@ -438,6 +528,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 <span className="font-mono text-slate-900">{confirmedId}</span>
               </div>
             </div>
+            {confirmationEmailNote && (
+              <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                {confirmationEmailNote}
+              </p>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -445,6 +540,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 setConfirmedPaymentRef(null);
                 setConfirmedDate(null);
                 setConfirmedSlot(null);
+                setConfirmationEmailNote(null);
                 setSelectedSlot(null);
                 setGuestName('');
                 setGuestEmail('');

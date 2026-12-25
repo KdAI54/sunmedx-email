@@ -2320,6 +2320,167 @@ async function createServer() {
     };
   };
 
+  const recentDevBookingConfirmations = new Map<string, number>();
+
+  const formatDevSlotClock = (minutes: number): string => {
+    const clamped = Math.max(0, Math.min(1439, Math.round(minutes)));
+    const h = Math.floor(clamped / 60);
+    const m = clamped % 60;
+    const suffix = h >= 12 ? 'PM' : 'AM';
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+  };
+
+  app.post('/api/bookings/send-confirmation', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const slug = sanitizeStr(body.slug, 64).toLowerCase();
+      const bookingId = sanitizeStr(body.bookingId, 64);
+      const guestName = sanitizeStr(body.guestName, 100);
+      const guestEmail = normalizeEmailAddress(sanitizeStr(body.guestEmail, 254));
+      const dateStr = sanitizeStr(body.dateStr, 10);
+      const startMinutes = Number(body.startMinutes);
+      const durationMinutes = Number(body.durationMinutes);
+      const guestTimezone = sanitizeStr(body.guestTimezone || 'UTC', 64);
+      const title = sanitizeStr(body.title || 'Consultation Appointment', 120);
+      const hostName = sanitizeStr(body.hostName || 'Sunmedx Clinic Team', 100);
+      const notes = sanitizeStr(body.notes || '', 500);
+      const paymentStatus = sanitizeStr(body.paymentStatus || 'not_required', 20);
+      const paymentAmount = Number(body.paymentAmount || 0);
+      const paymentCurrency = sanitizeStr(body.paymentCurrency || 'INR', 8) === 'USD' ? 'USD' : 'INR';
+      const paymentReference = sanitizeStr(body.paymentReference || '', 128);
+
+      if (!/^[a-z0-9-]{2,64}$/.test(slug)) {
+        res.status(400).json({ ok: false, error: 'Valid booking slug is required.' });
+        return;
+      }
+      if (!/^[a-zA-Z0-9_-]{3,64}$/.test(bookingId)) {
+        res.status(400).json({ ok: false, error: 'Valid booking reference is required.' });
+        return;
+      }
+      if (!guestName || !EMAIL_RE.test(guestEmail)) {
+        res.status(400).json({ ok: false, error: 'Valid guest name and email are required.' });
+        return;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        res.status(400).json({ ok: false, error: 'Valid appointment date is required.' });
+        return;
+      }
+      if (!Number.isInteger(startMinutes) || startMinutes < 0 || startMinutes > 1439) {
+        res.status(400).json({ ok: false, error: 'Valid appointment start time is required.' });
+        return;
+      }
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 120) {
+        res.status(400).json({ ok: false, error: 'Valid appointment duration is required.' });
+        return;
+      }
+
+      const now = Date.now();
+      for (const [key, ts] of recentDevBookingConfirmations.entries()) {
+        if (now - ts > 24 * 60 * 60 * 1000) recentDevBookingConfirmations.delete(key);
+      }
+      const dedupeKey = `${slug}:${bookingId}`;
+      if (recentDevBookingConfirmations.has(dedupeKey)) {
+        res.json({
+          ok: true,
+          deduped: true,
+          mode: 'sandbox',
+          detail: 'Confirmation email already queued for this booking.',
+        });
+        return;
+      }
+
+      const rawFrom =
+        process.env.BREVO_FROM_EMAIL?.trim() ||
+        process.env.RESEND_FROM_EMAIL?.trim() ||
+        'noreply@mail.sunmedx.sbs';
+      const fromEmail =
+        rawFrom && EMAIL_RE.test(rawFrom) && !rawFrom.toLowerCase().endsWith('@sunmedx.sbs')
+          ? rawFrom.toLowerCase()
+          : 'noreply@mail.sunmedx.sbs';
+
+      const clock = formatDevSlotClock(startMinutes);
+      const endClock = formatDevSlotClock(startMinutes + durationMinutes);
+      const paymentNote =
+        paymentStatus === 'paid' && Number.isFinite(paymentAmount) && paymentAmount > 0
+          ? `Paid ${paymentCurrency} ${Math.round(paymentAmount)}${paymentReference ? ` (${paymentReference})` : ''}`
+          : '';
+
+      const rows: Array<[string, string]> = [
+        ['Appointment', escapeServerHtml(title)],
+        ['Date', escapeServerHtml(dateStr)],
+        ['Time', `${clock} – ${endClock} (${escapeServerHtml(guestTimezone)})`],
+        ['Duration', `${durationMinutes} minutes`],
+        ['Host', escapeServerHtml(hostName)],
+        ['Reference', escapeServerHtml(bookingId)],
+      ];
+      if (paymentNote) rows.push(['Deposit', escapeServerHtml(paymentNote)]);
+      if (notes) rows.push(['Notes', escapeServerHtml(notes)]);
+
+      const rowsHtml = rows
+        .map(
+          ([label, value]) =>
+            `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#64748b;font-size:13px;width:120px;">${label}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:13px;font-weight:600;">${value}</td></tr>`
+        )
+        .join('');
+
+      const html = [
+        `<p style="margin:0 0 12px 0;font-size:15px;font-weight:700;color:#211D70;">Appointment Confirmed</p>`,
+        `<p style="margin:0 0 12px 0;color:#334155;">Hello ${escapeServerHtml(guestName)},</p>`,
+        `<p style="margin:0 0 16px 0;color:#334155;">Your appointment with <strong>${escapeServerHtml(hostName)}</strong> is confirmed. We look forward to meeting you.</p>`,
+        `<table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;margin:0 0 16px 0;">${rowsHtml}</table>`,
+        `<p style="margin:0 0 12px 0;color:#475569;font-size:13px;">Please arrive or join <strong>5 minutes prior</strong> to your scheduled time. Reply directly to the clinic if you need to reschedule.</p>`,
+        `<p style="margin:0;color:#334155;">Warm regards,<br/>${escapeServerHtml(hostName)}</p>`,
+      ].join('');
+
+      const textLines = [
+        'Appointment Confirmed',
+        '',
+        `Hello ${guestName},`,
+        '',
+        `Your appointment with ${hostName} is confirmed.`,
+        '',
+        `Appointment: ${title}`,
+        `Date: ${dateStr}`,
+        `Time: ${clock} - ${endClock} (${guestTimezone})`,
+        `Duration: ${durationMinutes} minutes`,
+        `Host: ${hostName}`,
+        `Reference: ${bookingId}`,
+      ];
+      if (paymentNote) textLines.push(`Deposit: ${paymentNote}`);
+      if (notes) textLines.push(`Notes: ${notes}`);
+      textLines.push('', 'Please arrive or join 5 minutes prior to your scheduled time.', '', 'Warm regards,', hostName);
+
+      const subject = `Confirmed: ${title} on ${dateStr} at ${clock}`;
+      const dispatch = await dispatchDevCampaignViaRelayDriver({
+        requestedProvider: 'auto',
+        fromName: hostName,
+        fromEmail,
+        toEmail: guestEmail,
+        subject,
+        text: textLines.join('\n'),
+        html,
+        unsubscribeUrl: '',
+      });
+
+      if (dispatch.ok) {
+        recentDevBookingConfirmations.set(dedupeKey, now);
+      }
+      res.status(dispatch.ok ? 200 : 502).json({
+        ok: dispatch.ok,
+        mode: dispatch.mode,
+        providerUsed: dispatch.providerUsed,
+        detail: dispatch.detail,
+        error: dispatch.error,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to send confirmation email.',
+      });
+    }
+  });
+
   app.post('/api/campaigns/send-batch', async (req: Request, res: Response) => {
     try {
       const authCheck = await verifyDevFirebaseAuth(req);

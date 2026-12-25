@@ -187,6 +187,8 @@ export interface CalendarEvent {
   attendeeName: string;
   source: 'manual' | 'booking';
   status: 'confirmed' | 'cancelled';
+  confirmationSentAt?: string;
+  reminderSentAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -203,6 +205,7 @@ export interface BookingProfile {
   endHour: number;
   workingDays: number[];
   isActive: boolean;
+  autoConfirmEmail?: boolean;
   depositEnabled?: boolean;
   depositAmount?: number;
   depositCurrency?: BillingCurrency;
@@ -231,6 +234,8 @@ export interface BookingRequest {
   paymentAmount?: number;
   paymentCurrency?: BillingCurrency;
   paymentReference?: string;
+  confirmationSentAt?: string;
+  reminderSentAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

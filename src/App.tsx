@@ -169,6 +169,7 @@ function SunmedxWorkspace() {
     replyTo?: MailMessage | null;
     draft?: MailMessage | null;
     attachment?: DriveFile | null;
+    initialToEmail?: string;
     initialSubject?: string;
     initialBodyText?: string;
     initialBodyHtml?: string;
@@ -1346,11 +1347,23 @@ function SunmedxWorkspace() {
               events={events}
               bookingProfile={bookingProfile}
               bookings={bookings}
+              mailboxRoutes={userOwnedRoutes}
+              contacts={contacts}
+              defaultProvider={preferredProvider}
               searchQuery={searchQuery}
               loading={loadingData}
               isAdmin={isAdmin}
               planTier={effectiveSubscription.planTier}
               onOpenPublicBooking={(slug) => navigate(`/book/${slug}`)}
+              onComposeToGuest={(opts) =>
+                setComposeState({
+                  open: true,
+                  initialToEmail: opts.toEmail,
+                  initialSubject: opts.subject,
+                  initialBodyHtml: opts.bodyHtml,
+                  initialBodyText: opts.bodyText,
+                })
+              }
               onNotify={notify}
             />
           )}
@@ -1445,6 +1458,7 @@ function SunmedxWorkspace() {
           replyTo={composeState.replyTo}
           initialDraft={composeState.draft}
           initialAttachment={composeState.attachment}
+          initialToEmail={composeState.initialToEmail}
           initialSubject={composeState.initialSubject}
           initialBodyText={composeState.initialBodyText}
           initialBodyHtml={composeState.initialBodyHtml}

@@ -194,3 +194,108 @@ export const BUILTIN_EMAIL_TEMPLATES: EmailTemplate[] = RAW_BUILTINS.map((tpl) =
     isBuiltIn: true,
   };
 });
+
+export interface AppointmentEmailInput {
+  kind: 'confirmation' | 'reminder';
+  title: string;
+  guestName: string;
+  guestEmail: string;
+  dateStr: string;
+  startMinutes: number;
+  durationMinutes: number;
+  timezone: string;
+  hostName: string;
+  notes?: string;
+  paymentNote?: string;
+  referenceId?: string;
+}
+
+function formatSlotClock(minutes: number): string {
+  const clamped = Math.max(0, Math.min(1439, Math.round(minutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+export function buildAppointmentEmail(input: AppointmentEmailInput): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const isReminder = input.kind === 'reminder';
+  const safeGuest = escapeHtmlValue(input.guestName.trim() || 'Guest');
+  const safeTitle = escapeHtmlValue(input.title.trim() || 'Consultation Appointment');
+  const safeHost = escapeHtmlValue(input.hostName.trim() || 'Sunmedx Clinic Team');
+  const safeTz = escapeHtmlValue(input.timezone.trim() || 'UTC');
+  const safeNotes = input.notes?.trim() ? escapeHtmlValue(input.notes.trim()) : '';
+  const safePayment = input.paymentNote?.trim() ? escapeHtmlValue(input.paymentNote.trim()) : '';
+  const safeRef = input.referenceId?.trim() ? escapeHtmlValue(input.referenceId.trim()) : '';
+  const clock = formatSlotClock(input.startMinutes);
+  const endClock = formatSlotClock(input.startMinutes + input.durationMinutes);
+
+  const heading = isReminder ? 'Upcoming Appointment Reminder' : 'Appointment Confirmed';
+  const intro = isReminder
+    ? `This is a friendly reminder for your upcoming appointment with <strong>${safeHost}</strong>.`
+    : `Your appointment with <strong>${safeHost}</strong> is confirmed. We look forward to meeting you.`;
+  const subject = isReminder
+    ? `Reminder: ${input.title.trim() || 'Appointment'} on ${input.dateStr} at ${clock}`
+    : `Confirmed: ${input.title.trim() || 'Appointment'} on ${input.dateStr} at ${clock}`;
+
+  const rows: Array<[string, string]> = [
+    ['Appointment', safeTitle],
+    ['Date', escapeHtmlValue(input.dateStr)],
+    ['Time', `${clock} – ${endClock} (${safeTz})`],
+    ['Duration', `${input.durationMinutes} minutes`],
+    ['Host', safeHost],
+  ];
+  if (safePayment) rows.push(['Deposit', safePayment]);
+  if (safeRef) rows.push(['Reference', safeRef]);
+  if (safeNotes) rows.push(['Notes', safeNotes]);
+
+  const rowsHtml = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#64748b;font-size:13px;width:120px;">${label}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:13px;font-weight:600;">${value}</td></tr>`
+    )
+    .join('');
+
+  const html = [
+    `<p style="margin:0 0 12px 0;font-size:15px;font-weight:700;color:#211D70;">${heading}</p>`,
+    `<p style="margin:0 0 12px 0;color:#334155;">Hello ${safeGuest},</p>`,
+    `<p style="margin:0 0 16px 0;color:#334155;">${intro}</p>`,
+    `<table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;margin:0 0 16px 0;">${rowsHtml}</table>`,
+    `<p style="margin:0 0 12px 0;color:#475569;font-size:13px;">Please arrive or join <strong>5 minutes prior</strong> to your scheduled time. Reply directly to this email if you need to reschedule or have questions.</p>`,
+    `<p style="margin:0;color:#334155;">Warm regards,<br/>${safeHost}</p>`,
+  ].join('');
+
+  const textLines = [
+    heading,
+    '',
+    `Hello ${input.guestName.trim() || 'Guest'},`,
+    '',
+    isReminder
+      ? `This is a friendly reminder for your upcoming appointment with ${input.hostName.trim() || 'Sunmedx Clinic Team'}.`
+      : `Your appointment with ${input.hostName.trim() || 'Sunmedx Clinic Team'} is confirmed.`,
+    '',
+    `Appointment: ${input.title.trim() || 'Consultation Appointment'}`,
+    `Date: ${input.dateStr}`,
+    `Time: ${clock} - ${endClock} (${input.timezone.trim() || 'UTC'})`,
+    `Duration: ${input.durationMinutes} minutes`,
+    `Host: ${input.hostName.trim() || 'Sunmedx Clinic Team'}`,
+  ];
+  if (input.paymentNote?.trim()) textLines.push(`Deposit: ${input.paymentNote.trim()}`);
+  if (input.referenceId?.trim()) textLines.push(`Reference: ${input.referenceId.trim()}`);
+  if (input.notes?.trim()) textLines.push(`Notes: ${input.notes.trim()}`);
+  textLines.push(
+    '',
+    'Please arrive or join 5 minutes prior to your scheduled time. Reply directly to this email if you need to reschedule.',
+    '',
+    'Warm regards,',
+    input.hostName.trim() || 'Sunmedx Clinic Team'
+  );
+
+  return { subject, html, text: textLines.join('\n') };
+}
+

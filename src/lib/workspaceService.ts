@@ -575,6 +575,7 @@ export async function saveBookingProfile(
     const durationMinutes = Math.max(15, Math.min(120, Math.round(input.durationMinutes)));
 
     const depositEnabled = Boolean(input.depositEnabled);
+    const autoConfirmEmail = input.autoConfirmEmail !== false;
     const depositAmount = depositEnabled
       ? Math.max(0, Math.min(1000000, Math.round(Number(input.depositAmount || 0))))
       : 0;
@@ -601,6 +602,7 @@ export async function saveBookingProfile(
       endHour,
       workingDays,
       isActive: Boolean(input.isActive),
+      autoConfirmEmail,
       depositEnabled,
       depositAmount,
       depositCurrency,
@@ -708,6 +710,104 @@ export async function submitPublicBooking(input: {
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
+}
+
+export async function updateCalendarEventEmailStatus(
+  uid: string,
+  eventId: string,
+  updates: { confirmationSentAt?: string; reminderSentAt?: string }
+): Promise<void> {
+  const path = `users/${uid}/calendarEvents/${eventId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.confirmationSentAt) {
+      payload.confirmationSentAt = clampStr(updates.confirmationSentAt, 64);
+    }
+    if (updates.reminderSentAt) {
+      payload.reminderSentAt = clampStr(updates.reminderSentAt, 64);
+    }
+    await updateDoc(doc(db, 'users', uid, 'calendarEvents', eventId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateBookingEmailStatus(
+  slug: string,
+  bookingId: string,
+  updates: { confirmationSentAt?: string; reminderSentAt?: string }
+): Promise<void> {
+  const cleanSlug = slugify(slug);
+  const path = `bookingProfiles/${cleanSlug}/bookings/${bookingId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.confirmationSentAt) {
+      payload.confirmationSentAt = clampStr(updates.confirmationSentAt, 64);
+    }
+    if (updates.reminderSentAt) {
+      payload.reminderSentAt = clampStr(updates.reminderSentAt, 64);
+    }
+    await updateDoc(doc(db, 'bookingProfiles', cleanSlug, 'bookings', bookingId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function cancelOwnerBooking(slug: string, bookingId: string): Promise<void> {
+  const cleanSlug = slugify(slug);
+  const path = `bookingProfiles/${cleanSlug}/bookings/${bookingId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookingProfiles', cleanSlug, 'bookings', bookingId), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'bookingProfiles', cleanSlug, 'busySlots', bookingId), {
+      status: 'cancelled',
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function sendPublicBookingConfirmationViaApi(payload: {
+  slug: string;
+  bookingId: string;
+  guestName: string;
+  guestEmail: string;
+  dateStr: string;
+  startMinutes: number;
+  durationMinutes: number;
+  guestTimezone: string;
+  title: string;
+  hostName: string;
+  notes?: string;
+  paymentStatus?: 'not_required' | 'paid' | 'pending';
+  paymentAmount?: number;
+  paymentCurrency?: BillingCurrency;
+  paymentReference?: string;
+}): Promise<{
+  ok: boolean;
+  mode?: 'live' | 'sandbox';
+  providerUsed?: 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox';
+  deduped?: boolean;
+  detail?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/bookings/send-confirmation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return (await res.json().catch(() => ({ ok: false, error: 'Invalid response from server.' }))) as {
+    ok: boolean;
+    mode?: 'live' | 'sandbox';
+    providerUsed?: 'resend' | 'brevo' | 'cloudflare' | 'local_sandbox';
+    deduped?: boolean;
+    detail?: string;
+    error?: string;
+  };
 }
 
 export async function createDriveFile(
